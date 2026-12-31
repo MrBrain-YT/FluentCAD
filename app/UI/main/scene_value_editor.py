@@ -96,6 +96,7 @@ class SceneValueEditor(QtWidgets.QFrame):
             self.editor.setSingleStep(field.singleStep())
             self.editor.setPrefix(field.prefix())
             self.editor.setSuffix(field.suffix())
+            self.editor.compact_length = field.compact_length
             self.editor.length_scale = field.length_scale
             self.editor.length_unit = field.length_unit
             self.editor.variables = field.variables

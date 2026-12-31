@@ -4,6 +4,8 @@ from functools import partial
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.expression_spinbox import ExpressionSpinBox
+from UI.main.sketch_ui_controls import section_label
+from UI.main.sketch_ui_language import sketch_text, translate_choices, translate_controls
 from UI.model.sketch_offset import OFFSET_JOINS
 from UI.model.sketch_corners import CHAMFER_MODES
 
@@ -20,17 +22,27 @@ class SketchModifierPanel(QtWidgets.QWidget):
     def __init__(self, title, apply_text, done):
         super().__init__()
         self.setWindowTitle(title)
+        self._title = title
+        self._language = None
         self.session = None
         self.numbers = []
+        self.actions_by_method = {}
         self.message = QtWidgets.QLabel()
         self.message.setWordWrap(True)
         self.message.setTextFormat(QtCore.Qt.PlainText)
+        self.message.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
+        self.message.hide()
+        self._message_text = ''
         self.form = QtWidgets.QFormLayout()
         self.form.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
         self.form.setRowWrapPolicy(QtWidgets.QFormLayout.WrapLongRows)
+        self.form.setLabelAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
+        self.form.setHorizontalSpacing(8)
+        self.form.setVerticalSpacing(4)
 
         layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(10, 9, 10, 9)
+        layout.setContentsMargins(10, 7, 10, 8)
+        layout.setSpacing(6)
         layout.addWidget(self.message)
         layout.addLayout(self.form)
         footer = QtWidgets.QDialogButtonBox()
@@ -38,8 +50,37 @@ class SketchModifierPanel(QtWidgets.QWidget):
         if self.apply_button is not None:
             footer.addButton(self.apply_button, QtWidgets.QDialogButtonBox.ApplyRole)
         self.done_button = self._button('Done', done)
-        footer.addButton(self.done_button, QtWidgets.QDialogButtonBox.AcceptRole)
+        # Additional inspection panels supply translated content themselves,
+        # but share this closing action with the regular tool editors.
+        language = getattr(getattr(done, '__self__', None), 'shell_language', None)
+        if hasattr(language, 'translate'):
+            language.translate(self.done_button)
+        footer.addButton(self.done_button, QtWidgets.QDialogButtonBox.RejectRole if apply_text
+                         else QtWidgets.QDialogButtonBox.AcceptRole)
         layout.addWidget(footer)
+
+    def bind_language(self, owner):
+        language = getattr(owner, 'shell_language', None)
+        if language is None or language is self._language:
+            return
+        self._language = language
+        if hasattr(language, 'changed'):
+            language.changed.connect(self._translate)
+        self._translate()
+
+    def _translate(self):
+        self.setWindowTitle(sketch_text(self._language, self._title))
+        translate_controls(self, self._language)
+        # OperationPanel reparents the buttons while the editor is open.
+        for button in (self.done_button, self.apply_button):
+            if button is not None and not self.isAncestorOf(button):
+                translate_controls(button, self._language)
+        for combo in self.findChildren(QtWidgets.QComboBox):
+            translate_choices(combo, self._language)
+        self.set_message(self._message_text)
+        owner = getattr(self._language, 'owner', None)
+        if getattr(owner, 'sketch_modifier_panel', None) is self:
+            owner.operation_title.setText(self.windowTitle())
 
     @staticmethod
     def _button(text, callback):
@@ -51,10 +92,17 @@ class SketchModifierPanel(QtWidgets.QWidget):
         self.form.addRow(label, widget)
         widget.setAccessibleName(label)
 
+    def section(self, text):
+        self.form.addRow(section_label(text))
+
     def number(self, name, value, minimum, maximum=LIMIT, suffix='', *, integer=False, decimals=6):
         field = QtWidgets.QSpinBox() if integer else ExpressionSpinBox()
         if not integer:
             field.setDecimals(decimals)
+            # Accessible names follow the UI locale. The physical unit must
+            # not depend on the displayed caption when this panel is reused.
+            field.setProperty('sketchLength', name in ('Distance', 'Radius', 'Setback', 'Second setback',
+                                                       'ΔX', 'ΔY', 'Distance X', 'Distance Y'))
         field.setRange(minimum, maximum)
         field.setValue(value)
         field.setSuffix(suffix)
@@ -64,18 +112,48 @@ class SketchModifierPanel(QtWidgets.QWidget):
         return field
 
     def action_button(self, text, method):
-        self.form.addRow(self._button(text, lambda: self.call(method)))
+        button = self._button(text, lambda: self.call(method))
+        if method.startswith('choose_'):
+            button.setObjectName('operationPicker')
+        self.actions_by_method[method] = button
+        self.form.addRow(button)
 
     def call(self, method):
         if self.session is not None:
             getattr(self.session, method)()
+            self._sync_pickers()
+
+    def _sync_pickers(self):
+        session = self.session
+        if not self.actions_by_method or session is None:
+            return
+        active = {
+            'choose_pivot': getattr(session, 'choosing_pivot', False),
+            'choose_move_points': getattr(session, 'point_pick', None) is not None,
+            'choose_center': getattr(session, 'picking_center', False),
+            'choose_axis': getattr(session, 'repicking', getattr(session, 'selecting_axis', False)),
+            'choose_reference': getattr(session, '_picking', None) == 'primary',
+            'choose_second_direction': getattr(session, '_picking', None) == 'secondary',
+        }
+        for method, button in self.actions_by_method.items():
+            if method == 'clear_reference_pick':
+                button.setEnabled(active['choose_pivot'] or active['choose_move_points'])
+            if method in active and bool(button.property('operationPicking')) != active[method]:
+                button.setProperty('operationPicking', active[method])
+                button.style().unpolish(button)
+                button.style().polish(button)
+                button.update()
 
     def refresh(self):
         self.call('refresh_preview')
 
     def set_message(self, message):
+        self._sync_pickers()
+        self._message_text = message
+        message = sketch_text(self._language, message)
         if self.message.text() != message:
             self.message.setText(message)
+            self.message.setVisible(bool(message))
 
     def confirm(self):
         if self.session is None or self.apply_button is None:
@@ -133,6 +211,7 @@ class EditOffsetDistancePanel(SketchModifierPanel):
         self.join.currentIndexChanged.connect(self._queue_preview)
         self.distance.returnPressed.connect(self.confirm)
         session.set_drag_text = self._set_drag_text
+        self.bind_language(getattr(done, '__self__', None))
 
     def _queue_preview(self):
         self.apply_button.setEnabled(False)
@@ -205,9 +284,9 @@ class SketchToolSettings:
         if command not in self.panels:
             self.panels[command] = self._build(command)
         panel, start = self.panels[command]
+        panel.bind_language(owner)
         for field in panel.numbers:
-            if (isinstance(field, ExpressionSpinBox) and field.accessibleName() in
-                    ('Distance', 'Radius', 'Setback', 'Second setback', 'ΔX', 'ΔY', 'Distance X', 'Distance Y')):
+            if field.property('sketchLength'):
                 field.set_length_unit(owner.action_manager.document_units)
         try:
             start()
@@ -244,6 +323,12 @@ class SketchToolSettings:
         for axis, symmetry, distribution, enabled, mode_default in zip(
                 ('X', 'Y'), RECTANGULAR_OPTIONS[:2], RECTANGULAR_OPTIONS[2:],
                 RECTANGULAR_DEFAULTS[:2], RECTANGULAR_DEFAULTS[2:]):
+            # Keep the model's count-X, count-Y, distance-X, distance-Y order
+            # in numbers, while placing related controls together on screen.
+            index = 0 if axis == 'X' else 1
+            for field in (panel.numbers[index], panel.numbers[index + 2]):
+                row = panel.form.takeRow(field)
+                panel.form.addRow(row.labelItem.widget(), field)
             checkbox = QtWidgets.QCheckBox(f'Symmetric {axis}')
             checkbox.setToolTip('Use an odd count including the original at the center. A count of 1 leaves this direction unchanged.')
             checkbox.setChecked(entry.get(symmetry, enabled) if entry is not None else enabled)
@@ -284,6 +369,7 @@ class SketchToolSettings:
             return tuple(result)
 
         instances = RectangularPatternInstances(settings, panel.refresh)
+        instances.checklist.setSizeAdjustPolicy(QtWidgets.QAbstractScrollArea.AdjustToContents)
         if entry is not None:
             instances.load_suppressed(entry.get('suppressed_instances', ()))
         panel.form.addRow(instances)
@@ -308,6 +394,7 @@ class SketchToolSettings:
             panel.deleteLater()
             owner.report_status(str(exc))
             return False
+        panel.bind_language(owner)
         owner.show_sketch_modifier_panel(panel)
         return True
 
@@ -364,6 +451,7 @@ class SketchToolSettings:
             return count_value, angle_value, symmetric
 
         instances = CircularPatternInstances(settings, panel.refresh)
+        instances.checklist.setSizeAdjustPolicy(QtWidgets.QAbstractScrollArea.AdjustToContents)
         if entry is not None:
             instances.load_suppressed(entry.get('suppressed_instances', ()))
         panel.form.addRow(instances)
@@ -392,6 +480,7 @@ class SketchToolSettings:
                 raise ValueError('Edit a sketch before editing its pattern.')
             entry = sketch_pattern_entry(graph, sketch_id, pattern_id, kind='circular')
             settings, instances, authored, _ = self._circular_controls(panel, entry, graph.values_for(sketch_id))
+            panel.section('Center')
             panel.action_button('Change Center', 'choose_reference')
             manager.edit_sketch_pattern('circular', pattern_id, settings, authored, instances.suppressed,
                                         canvas_suppression=SketchPatternCanvasControls(panel, instances, authored, 'circular'))
@@ -399,6 +488,7 @@ class SketchToolSettings:
             panel.deleteLater()
             owner.report_status(str(exc))
             return False
+        panel.bind_language(owner)
         owner.show_sketch_modifier_panel(panel)
         return True
 
@@ -416,6 +506,7 @@ class SketchToolSettings:
                 raise ValueError('Edit a sketch before editing its pattern.')
             entry = rectangular_pattern_entry(graph, sketch_id, pattern_id)
             settings, instances, authored = self._rectangular_controls(panel, entry, graph.values_for(sketch_id))
+            panel.section('Direction')
             panel.action_button('Change Direction', 'choose_reference')
             self._second_direction_controls(panel)
             manager.edit_sketch_rectangular_pattern(pattern_id, settings, authored, instances.suppressed,
@@ -424,6 +515,7 @@ class SketchToolSettings:
             panel.deleteLater()
             owner.report_status(str(exc))
             return False
+        panel.bind_language(owner)
         owner.show_sketch_modifier_panel(panel)
         return True
 
@@ -467,7 +559,7 @@ class SketchToolSettings:
         def load(manager, graph, entry=None):
             variables = graph.values_for(manager.history_edit_id) if graph is not None else {}
             for field in fields:
-                if field.accessibleName() != 'Angle from first side':
+                if field.property('sketchLength'):
                     field.set_length_unit(manager.document_units)
                 if field.variables != variables:
                     try:
@@ -544,6 +636,7 @@ class SketchToolSettings:
             return False
         manager.sketch_modifier = session
         manager.set_history_selection([('corner', key)], render=False)
+        panel.bind_language(owner)
         owner.show_sketch_modifier_panel(panel)
         panel.refresh()
         return True
@@ -620,9 +713,11 @@ class SketchToolSettings:
             copy.toggled.connect(panel.refresh)
             panel.form.addRow(copy)
             controls = SketchMoveControls(panel, x, y, angle, copy, manager)
+            panel.section('Pivot')
             panel.action_button('Set Pivot', 'choose_pivot')
             panel.action_button('Center Pivot on Selection', 'use_selection_center')
             panel.action_button('Use Sketch Origin', 'use_sketch_origin')
+            panel.section('Point to point')
             panel.action_button('Move Point to Point', 'choose_move_points')
             panel.action_button('Cancel Point Selection', 'clear_reference_pick')
             start = partial(manager.start_sketch_move, controls.values, controls=controls)
@@ -640,8 +735,9 @@ class SketchToolSettings:
 
             from UI.main.sketch_pattern_instances import SketchPatternCanvasControls
 
-            panel.action_button(f'Select {reference}', 'choose_reference')
             canvas_suppression = SketchPatternCanvasControls(panel, instances, authored, command)
+            panel.section(reference)
+            panel.action_button(f'Select {reference}', 'choose_reference')
             if command == 'rectangular':
                 self._second_direction_controls(panel)
                 start = partial(manager.start_sketch_pattern, command, settings, suppressed=instances.suppressed,
@@ -657,4 +753,5 @@ class SketchToolSettings:
                         sweep.load_parameter(sweep.value(), variables)
                     manager.start_sketch_pattern(command, settings, suppressed=instances.suppressed, authored=authored,
                                                  canvas_suppression=canvas_suppression)
+        panel.bind_language(self.owner)
         return panel, start

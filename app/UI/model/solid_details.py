@@ -5,6 +5,7 @@ import build123d as cad
 from OCP.BRepOffsetAPI import BRepOffsetAPI_DraftAngle
 from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
 
+from UI.model.solid_topology import has_closed_edges
 from UI.model.thread_library import thread_definition
 from UI.model.thread_classes import class_profile, validate_class_recipe
 from UI.model.operation_geometry import extrusion_target, resolve_operation_geometry, thin_sketch_chains
@@ -249,6 +250,11 @@ def thread_face(shape, face, pitch, depth, offset=0., length=None, left=False, m
                 tool = _solid_result(tool.split(end_plane, keep=cad.Keep.BOTTOM))
             if tool is not None and tool.solids():
                 result = combine_solid(tool, 'cut', shape)
+                # OCCT can accept a cut where a flank touches the wall
+                # along an edge shared by four faces. Retry the phase so
+                # the new thread can be selected and healed as a solid.
+                if not has_closed_edges(result) and has_closed_edges(shape):
+                    continue
                 if thread_class_profile is not None and end_plane is None:
                     # A coincident seam can leave just the finished cylinder
                     # with a nonzero round-off volume change on large shafts.

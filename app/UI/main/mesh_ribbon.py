@@ -9,7 +9,6 @@ import numpy as np
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.export_overwrite_review import review_export_targets
-from UI.main.icons import tool_icon
 from UI.main.mesh_export import save_mesh_command
 from UI.main.mesh_native_stl_dialog import export_native_stl
 from UI.main.mesh_batch_repair_dialog import run_batch_mesh_repair
@@ -2481,78 +2480,81 @@ def create_mesh_tab(owner):
     commands = owner.mesh_commands = MeshCommands(owner)
     groups = (
         ('create', 'Create', (
-            ('insert_mesh', 'Insert Mesh…', owner.open_mesh_import, 'import'),
-            ('tessellate_body', 'Tessellate Solid as Mesh…', commands.tessellate, 'tessellate_body'),
-            ('mesh_footprint', 'Project Mesh Footprint…', lambda: run_mesh_footprint(commands), 'mesh_section_sketch'),
-            ('mesh_section_sketch', 'Create Mesh Section Sketch…', commands.section_sketch, 'mesh_section_sketch'),
+            ('insert_mesh', 'Insert Mesh…', owner.open_mesh_import),
+            ('tessellate_body', 'Tessellate Solid as Mesh…', commands.tessellate),
+            ('mesh_footprint', 'Project Mesh Footprint…', lambda: run_mesh_footprint(commands)),
+            ('mesh_section_sketch', 'Create Mesh Section Sketch…', commands.section_sketch),
             ('mesh_section_stack', 'Create Mesh Section Stack…',
-             lambda: run_mesh_section_stack(commands), 'mesh_section_sketch'),
+             lambda: run_mesh_section_stack(commands)),
         )),
         ('inspect', 'Inspect', (
-            ('mesh_thickness', 'Inspect Mesh Thickness…', lambda: run_mesh_thickness(commands), 'measure'),
-            ('mesh_compare', 'Compare Mesh Surfaces…', lambda: run_mesh_comparison(commands), 'measure'),
-            ('mesh_display_groups', 'Display Mesh Face Groups', commands.toggle_group_display, 'mesh_generate_face_groups'),
-            ('mesh_inspect_groups', 'Inspect Mesh Face Groups…', commands.inspect_groups, 'inspect_body'),
+            ('mesh_thickness', 'Inspect Mesh Thickness…', lambda: run_mesh_thickness(commands)),
+            ('mesh_compare', 'Compare Mesh Surfaces…', lambda: run_mesh_comparison(commands)),
+            ('mesh_display_groups', 'Display Mesh Face Groups', commands.toggle_group_display),
+            ('mesh_inspect_groups', 'Inspect Mesh Face Groups…', commands.inspect_groups),
         )),
         ('prepare', 'Prepare', (
-            ('mesh_properties_ribbon', 'Mesh Properties…', commands.properties, 'inspect_body'),
-            ('mesh_repair_ribbon', 'Repair Mesh as Copy…', commands.repair, 'combine'),
-            ('mesh_batch_repair', 'Repair Mesh Bodies in Batch…', lambda: run_batch_mesh_repair(commands), 'combine'),
-            ('mesh_orient_closed_shells', 'Orient Closed Mesh Shells as Copy…', commands.orient_shells, 'mirror'),
-            ('mesh_remove_small_shells', 'Remove Small Mesh Shells as Copy…', commands.remove_small_shells, 'clear_selection'),
-            ('mesh_generate_face_groups', 'Generate Face Groups…', commands.group_faces, 'mesh_generate_face_groups'),
-            ('mesh_combine_face_groups', 'Combine Face Groups…', commands.combine_groups, 'mesh_combine_face_groups'),
-            ('mesh_split_face_group', 'Split Face Group…', commands.split_group, 'mesh_generate_face_groups'),
-            ('mesh_extract_face_groups', 'Extract Face Groups as Copy…', commands.extract_groups, 'mesh_plane_cut'),
-            ('mesh_remove_face_groups', 'Remove Face Groups as Copy…', commands.remove_groups, 'clear_selection'),
-            ('mesh_clear_face_groups', 'Clear Face Groups', commands.clear_groups, 'clear_selection'),
+            ('mesh_properties_ribbon', 'Mesh Properties…', commands.properties),
+            ('mesh_repair_ribbon', 'Repair Mesh as Copy…', commands.repair),
+            ('mesh_batch_repair', 'Repair Mesh Bodies in Batch…', lambda: run_batch_mesh_repair(commands)),
+            ('mesh_orient_closed_shells', 'Orient Closed Mesh Shells as Copy…', commands.orient_shells),
+            ('mesh_remove_small_shells', 'Remove Small Mesh Shells as Copy…', commands.remove_small_shells),
+            ('mesh_generate_face_groups', 'Generate Face Groups…', commands.group_faces),
+            ('mesh_combine_face_groups', 'Combine Face Groups…', commands.combine_groups),
+            ('mesh_split_face_group', 'Split Face Group…', commands.split_group),
+            ('mesh_extract_face_groups', 'Extract Face Groups as Copy…', commands.extract_groups),
+            ('mesh_remove_face_groups', 'Remove Face Groups as Copy…', commands.remove_groups),
+            ('mesh_clear_face_groups', 'Clear Face Groups', commands.clear_groups),
         )),
         ('modify', 'Modify', (
-            ('mesh_boolean', 'Boolean Mesh Bodies…', lambda: run_mesh_boolean(commands), 'combine'),
-            ('mesh_undo', 'Undo Mesh Change', commands.undo_mesh, 'undo'),
-            ('mesh_redo', 'Redo Mesh Change', commands.redo_mesh, 'redo'),
-            ('mesh_move_ribbon', 'Move Mesh as Copy…', commands.move, 'move'),
-            ('mesh_align_group', 'Align Mesh Group to Plane as Copy…', commands.align_group, 'move'),
-            ('mesh_combine_prisms', 'Combine Prisms as Copy…', commands.combine_prisms, 'mesh_plane_cut'),
-            ('mesh_translate_prism_cap', 'Move Prism Cap as Copy…', commands.translate_prism_cap, 'move'),
-            ('mesh_optimize_planar_group', 'Optimize Planar Face Group as Copy…', commands.optimize_planar_group, 'mesh_reduce_ribbon'),
-            ('mesh_refine_planar_group', 'Refine Planar Face Group as Copy…', commands.refine_planar_group, 'mesh_generate_face_groups'),
-            ('mesh_reduce_planar_group', 'Reduce Planar Face Group as Copy…', commands.reduce_planar_group, 'mesh_reduce_ribbon'),
-            ('mesh_reduce_ribbon', 'Reduce Mesh as Copy…', commands.reduce, 'mesh_reduce_ribbon'),
-            ('mesh_remesh_adaptive', 'Adaptive Remesh as Copy…', commands.remesh_adaptive, 'mesh_generate_face_groups'),
-            ('mesh_subdivide', 'Subdivide Mesh as Copy…', commands.subdivide, 'mesh_generate_face_groups'),
-            ('mesh_separate', 'Separate Mesh as Copies…', commands.separate, 'mesh_plane_cut'),
-            ('mesh_reverse_normals', 'Reverse Mesh Normals as Copy…', commands.reverse_normals, 'mirror'),
-            ('mesh_scale', 'Scale Mesh as Copy…', commands.scale, 'scale'),
-            ('mesh_smooth', 'Smooth Mesh as Copy…', commands.smooth, 'mesh_generate_face_groups'),
-            ('mesh_smooth_faces', 'Smooth Selected Mesh Faces as Copy…', commands.smooth_faces, 'mesh_generate_face_groups'),
-            ('mesh_fill_planar_hole', 'Fill Planar Mesh Opening as Copy…', commands.fill_planar_hole, 'mesh_plane_cut'),
-            ('mesh_erase_fill_faces', 'Erase and Fill Mesh Faces as Copy…', commands.erase_fill_faces, 'mesh_plane_cut'),
-            ('mesh_erase_fill_group', 'Erase and Fill Mesh Group as Copy…', commands.erase_fill_group, 'mesh_plane_cut'),
-            ('mesh_plane_cut', 'Plane Cut as Copy…', commands.cut, 'mesh_plane_cut'),
-            ('mesh_convert_faceted', 'Convert Mesh…', commands.convert_faceted, 'mesh_convert_faceted'),
-            ('mesh_convert_faceted_surface', 'Convert Mesh to Faceted Surface…', commands.convert_faceted_surface, 'mesh_convert_faceted'),
-            ('mesh_convert_prismatic', 'Convert Mesh: Prismatic…', commands.convert_prismatic, 'mesh_convert_faceted'),
+            ('mesh_boolean', 'Boolean Mesh Bodies…', lambda: run_mesh_boolean(commands)),
+            ('mesh_undo', 'Undo Mesh Change', commands.undo_mesh),
+            ('mesh_redo', 'Redo Mesh Change', commands.redo_mesh),
+            ('mesh_move_ribbon', 'Move Mesh as Copy…', commands.move),
+            ('mesh_align_group', 'Align Mesh Group to Plane as Copy…', commands.align_group),
+            ('mesh_combine_prisms', 'Combine Prisms as Copy…', commands.combine_prisms),
+            ('mesh_translate_prism_cap', 'Move Prism Cap as Copy…', commands.translate_prism_cap),
+            ('mesh_optimize_planar_group', 'Optimize Planar Face Group as Copy…', commands.optimize_planar_group),
+            ('mesh_refine_planar_group', 'Refine Planar Face Group as Copy…', commands.refine_planar_group),
+            ('mesh_reduce_planar_group', 'Reduce Planar Face Group as Copy…', commands.reduce_planar_group),
+            ('mesh_reduce_ribbon', 'Reduce Mesh as Copy…', commands.reduce),
+            ('mesh_remesh_adaptive', 'Adaptive Remesh as Copy…', commands.remesh_adaptive),
+            ('mesh_subdivide', 'Subdivide Mesh as Copy…', commands.subdivide),
+            ('mesh_separate', 'Separate Mesh as Copies…', commands.separate),
+            ('mesh_reverse_normals', 'Reverse Mesh Normals as Copy…', commands.reverse_normals),
+            ('mesh_scale', 'Scale Mesh as Copy…', commands.scale),
+            ('mesh_smooth', 'Smooth Mesh as Copy…', commands.smooth),
+            ('mesh_smooth_faces', 'Smooth Selected Mesh Faces as Copy…', commands.smooth_faces),
+            ('mesh_fill_planar_hole', 'Fill Planar Mesh Opening as Copy…', commands.fill_planar_hole),
+            ('mesh_erase_fill_faces', 'Erase and Fill Mesh Faces as Copy…', commands.erase_fill_faces),
+            ('mesh_erase_fill_group', 'Erase and Fill Mesh Group as Copy…', commands.erase_fill_group),
+            ('mesh_plane_cut', 'Plane Cut as Copy…', commands.cut),
+            ('mesh_convert_faceted', 'Convert Mesh…', commands.convert_faceted),
+            ('mesh_convert_faceted_surface', 'Convert Mesh to Faceted Surface…', commands.convert_faceted_surface),
+            ('mesh_convert_prismatic', 'Convert Mesh: Prismatic…', commands.convert_prismatic),
             ('mesh_reconstruct_batch', 'Reconstruct Meshes in Batch…',
-             lambda: run_batch_mesh_reconstruction(commands), 'mesh_convert_faceted'),
-            ('mesh_fit_analytic_tube', 'Fit Hollow Tube…', commands.convert_analytic_tube, 'mesh_convert_faceted'),
+             lambda: run_batch_mesh_reconstruction(commands)),
+            ('mesh_fit_analytic_tube', 'Fit Hollow Tube…', commands.convert_analytic_tube),
         )),
         ('export', 'Export', (
-            ('mesh_export_obj', 'Export Mesh Body as OBJ…', commands.export, 'export'),
-            ('mesh_export_native_stl', 'Export Mesh Bodies as STL…', lambda: export_native_stl(commands), 'export'),
+            ('mesh_export_obj', 'Export Mesh Body as OBJ…', commands.export),
+            ('mesh_export_native_stl', 'Export Mesh Bodies as STL…', lambda: export_native_stl(commands)),
             ('mesh_export_native_3mf', 'Export Mesh Bodies as 3MF…',
-             lambda: export_native_stl(commands, three_mf=True), 'export'),
-            ('save_as_mesh', 'Export Solid Bodies as STL / 3MF…', lambda: save_mesh_command(owner), 'export'),
+             lambda: export_native_stl(commands, three_mf=True)),
+            ('save_as_mesh', 'Export Solid Bodies as STL / 3MF…', lambda: save_mesh_command(owner)),
         )),
     )
+    wide_commands = {
+        'prepare': ('mesh_combine_face_groups', 'mesh_split_face_group', 'mesh_extract_face_groups',
+                    'mesh_remove_face_groups', 'mesh_clear_face_groups'),
+        'modify': ('mesh_undo', 'mesh_redo'),
+    }
     for key, title, entries in groups:
         group = RibbonGroup(commands.text(title), getattr(owner, 'settings', None), f'toolbar/mesh/{key}')
         owner.add_menu_commands(group.menu, [(name, commands.text(label), action)
-                                            for name, label, action, _ in entries], ribbon=True)
-        for action, (_, _, _, icon) in zip(group.menu.actions(), entries, strict=True):
-            action.setIcon(tool_icon(icon))
-        group.populate({name for name, _, _, _ in entries if name not in {'mesh_clear_face_groups', 'mesh_combine_face_groups', 'mesh_split_face_group',
-                                                                      'mesh_extract_face_groups', 'mesh_remove_face_groups', 'mesh_undo', 'mesh_redo'}})
+                                            for name, label, action in entries], ribbon=True)
+        wide = wide_commands.get(key, ())
+        group.populate({name for name, _, _ in entries if name not in wide}, wide=wide)
         commands.groups.append(group)
         group.refresh_context_availability = commands.refresh_availability
         group.menu.aboutToShow.connect(commands.refresh_availability)
@@ -2561,7 +2563,7 @@ def create_mesh_tab(owner):
         separator.setFixedWidth(1)
         separator.setProperty('role', 'ribbonSeparator')
         layout.addWidget(separator)
-    layout.addStretch()
+    layout.addStretch(1)
     browser = getattr(owner, 'model_browser', None)
     if browser is not None:
         browser.itemSelectionChanged.connect(commands.refresh_availability)

@@ -116,7 +116,8 @@ def _checked_faces(shape, cut):
     return faces
 
 
-def _body_faces(body, cut):
+def section_faces(body, cut):
+    """Intersect a copy of a native solid, retaining disconnected faces and inner wires."""
     if not isinstance(body, cad.Solid) or not body.is_valid or len(body.faces()) > _FACE_LIMIT:
         raise ValueError('Choose valid solid bodies with at most 1,024 faces each.')
     probe = _probe(_bounds(body), cut)
@@ -193,7 +194,7 @@ def measure_sections(entries: Iterable, cut, *, unite=False, include_contours=Fa
     measurements, all_faces, groups = [], [], []
     try:
         for index, label, body in data:
-            native = _body_faces(body, cut)
+            native = section_faces(body, cut)
             all_faces.extend(native)
             if len(all_faces) > MAX_SECTION_FACES:
                 raise ValueError('The visible solids produce too many closed section contours.')

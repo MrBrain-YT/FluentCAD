@@ -1,7 +1,6 @@
 """Surface ribbon entry points: expose existing modelers without duplicating them."""
-from functools import lru_cache
 
-from PySide6 import QtCore, QtGui, QtSvg
+from PySide6 import QtCore
 
 from UI.main.ribbon_group import RibbonGroup
 
@@ -108,97 +107,41 @@ def _invoke(owner, method, selection):
     return getattr(owner, method)(surface_id=source)
 
 
-_PANE = '<path fill="#edac7a" d="M2 5l12-3 8 4v11L10 22l-8-4z"/><path fill="#bd774f" d="M2 5l8 5v12l-8-4z"/><path fill="none" stroke="#ffe0bd" d="M2 5l8 5 12-4"/>'
-_PATCH = '<path fill="#efb181" stroke="#ffe0bd" d="M2 5l14-3 6 6-14 3-6 10z"/>'
-_SWEEP = '<path fill="#efb181" stroke="#ffe0bd" d="M2 18q3-14 11-13l9 4q-9-1-12 13z"/><path fill="none" stroke="#926149" d="M3 16q5-10 14-8"/>'
-_STITCH = '<path fill="#e9a475" d="M2 4h9v16H2zM13 4h9v16h-9z"/><path fill="none" stroke="#fef0d9" stroke-width="1.4" d="M8 7h8m-8 5h8m-8 5h8"/>'
-_ARROW = '<path fill="none" stroke="#f7f3e8" stroke-width="1.8" d="M18 19V5m-4 4 4-4 4 4"/>'
-_ICON_PATHS = {
-    'create_form': _SWEEP,
-    'form_plane': _PATCH,
-    'form_box': _PANE,
-    'form_bridge': _STITCH,
-    'surface_bezier': _SWEEP,
-    'surface_rail_patch': _PATCH,
-    'patch_surface': _PATCH,
-    'patch_boundary': _PATCH + '<path fill="none" stroke="#8c5941" stroke-dasharray="2 1" d="M4 7l12-3 3 3-11 3-4 7z"/>',
-    'patch_spatial_boundary': _SWEEP,
-    'extrude_surface': _PANE + _ARROW,
-    'revolve_surface': _SWEEP + '<path fill="none" stroke="#f7f3e8" stroke-width="1.4" d="M3 5q9-6 16-1l-4 1m4-1-2-3"/>',
-    'sweep_surface': _SWEEP,
-    'arc_sweep_surface': _SWEEP,
-    'boundary_fill': _PANE + '<path fill="#9bdad7" stroke="#e1fffa" d="M6 9l8-3 5 3-8 3z M11 12l8-3v6l-8 4z"/>',
-    'ruled_surface_loft': _SWEEP,
-    'loft_surface': _SWEEP + '<path fill="none" stroke="#ffe8cf" d="M7 10l10 3m-12 1 9 3"/>',
-    'surface_stitch_shell': _STITCH,
-    'surface_stitch_planar': _STITCH,
-    'surface_stitch_tolerant': _STITCH,
-    'surface_stitch_capped': _STITCH,
-    'surface_stitch_convex': _STITCH,
-    'surface_stitch_closed': _STITCH,
-    'surface_stitch_manifold': _STITCH,
-    'surface_copy_form_charts': _STITCH,
-    'surface_copy_form_shell': _STITCH,
-    'surface_unstitch_faces': _STITCH + '<path fill="none" stroke="#a9443b" stroke-width="2" d="m8 8 8 8m0-8-8 8"/>',
-    'surface_trim': '<path fill="#edac7a" d="M3 4h18v16H3z"/><path fill="none" stroke="#655362" stroke-dasharray="2 1" d="m4 18 16-12"/><path fill="none" stroke="#f7f3e8" stroke-width="1.7" d="m8 9 12 9M9 17l11-8m-11 0a2.5 2.5 0 1 0-3 3m3 5a2.5 2.5 0 1 1-3-3"/>',
-    'surface_extend': _PANE + _ARROW,
-    'surface_extend_sphere': _SWEEP + _ARROW,
-    'surface_extend_parametric': _SWEEP + _ARROW,
-    'surface_round_slot': _SWEEP + '<rect x="7" y="9" width="12" height="5" rx="2.5" fill="none" stroke="#fff1d2"/>',
-    'surface_trim_parametric': _SWEEP + '<path fill="none" stroke="#fff1d2" d="M7 15l11-6M6 17l11-6"/>',
-    'offset_spherical_surface': _SWEEP + _ARROW,
-    'offset_toroidal_surface': _SWEEP + _ARROW,
-    'surface_extend_torus': _SWEEP + _ARROW,
-    'surface_torus_sector': _SWEEP,
-    'surface_divide_torus': _SWEEP + _ARROW,
-    'offset_surface_review': _STITCH + _ARROW,
-    'thicken_surface_review': _PANE + _ARROW,
-    'offset_surface': '<path fill="#bd774f" d="M2 13l12-4 8 5-12 6z"/><path fill="#efb181" stroke="#ffe0bd" d="M2 7l12-4 8 5-12 6z"/>',
-    'surface_thicken': _PANE,
-    'surface_isocurve': _PANE + '<path fill="none" stroke="#fff1d7" d="m5 7 11 8m-6-10 11 8m-10 3 10-4m-10 8 10-4"/>',
-}
-
-
-@lru_cache(maxsize=24)
-def _surface_icon(key):
-    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
-           + _ICON_PATHS[key] + '</svg>')
-    renderer = QtSvg.QSvgRenderer(svg.encode())
-    icon = QtGui.QIcon()
-    for size in (20, 24, 32, 48, 64):
-        pixels = QtGui.QPixmap(size, size)
-        pixels.fill(QtCore.Qt.transparent)
-        painter = QtGui.QPainter(pixels)
-        painter.setRenderHint(QtGui.QPainter.Antialiasing)
-        renderer.render(painter)
-        painter.end()
-        icon.addPixmap(pixels)
-    return icon
-
-
 def create_surface_tab(owner):
     ribbon, layout = owner.ribbon_layout()
     ribbon.setProperty('designRibbonKey', 'surface')
+    # Show distinct tools first, then alternate specialized variants that share icons.
     groups = (
-        ('create', 'Create', CREATE, {'sketch', 'patch_surface', 'extrude_surface',
-                                    'revolve_surface', 'sweep_surface', 'loft_surface'}),
-        ('modify', 'Modify', MODIFY, {'surface_stitch_shell', 'surface_unstitch_faces',
-                                     'surface_trim', 'surface_extend', 'offset_surface', 'surface_thicken'}),
-        ('inspect', 'Inspect', INSPECT, {'surface_isocurve'}),
+        ('create', 'Create', CREATE,
+         {'sketch', 'patch_surface', 'extrude_surface', 'revolve_surface', 'sweep_surface', 'loft_surface'},
+         ('ruled_surface_loft', 'boundary_fill', 'surface_bezier', 'create_form', 'form_plane',
+          'form_box', 'patch_boundary', 'form_bridge', 'patch_spatial_boundary', 'surface_rail_patch',
+          'surface_point_patch', 'arc_sweep_surface', 'surface_two_point_patch')),
+        ('modify', 'Modify', MODIFY,
+         {'surface_stitch_shell', 'surface_unstitch_faces', 'surface_trim', 'surface_extend',
+          'offset_surface', 'surface_thicken'},
+         ('split_body', 'split_face', 'surface_extract_solid_faces', 'surface_untrim',
+          'surface_round_slot', 'surface_copy_form_charts', 'surface_stitch_capped',
+          'surface_extend_sphere', 'surface_torus_sector', 'surface_divide_torus',
+          'surface_trim_solid', 'offset_surface_review', 'thicken_surface_review',
+          'surface_stitch_manifold', 'surface_extend_opposite', 'surface_untrim_native',
+          'surface_stitch_tolerant', 'surface_trim_parametric', 'surface_extend_parametric',
+          'surface_stitch_planar', 'surface_split_trim', 'offset_cylindrical_surface',
+          'surface_stitch_cavity', 'surface_extend_cylinder', 'surface_restore_trim',
+          'offset_spherical_surface', 'surface_stitch_independent', 'surface_copy_form_shell',
+          'offset_conical_surface', 'surface_stitch_convex', 'surface_untrim_circular',
+          'surface_extend_torus', 'offset_toroidal_surface', 'surface_stitch_closed')),
+        ('inspect', 'Inspect', INSPECT, {'surface_isocurve'}, ('surface_inspect_shell',)),
     )
-    for key, label, entries, pinned in groups:
+    for key, label, entries, pinned, wide in groups:
         owner.ribbon_group(layout, key, label, [
             (command, title, lambda name=method, selected=selection: _invoke(owner, name, selected))
             for command, title, method, selection in entries
-        ], pinned)
+        ], pinned, wide=wide)
     for group in ribbon.findChildren(RibbonGroup):
         for action in group.menu.actions():
             key = action.property('toolKey')
             if key is not None:
                 action.setProperty('requiresRootContext', True)
-            if key in _ICON_PATHS:
-                action.setIcon(_surface_icon(key))
-                if key in group.buttons:
-                    group.buttons[key].setIcon(action.icon())
     layout.addStretch(1)
     return ribbon

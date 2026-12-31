@@ -181,6 +181,9 @@ class TimelineChamferUiTest(unittest.TestCase):
 
         owner.panel_inputs.exec_dialog.side_effect = lambda dialog: exec_dialog(dialog, True)
         owner.history_insert_chamfer_action.trigger()
+        self.assertEqual(owner.timeline_widget.marker_row, 2)
+        self.assertEqual(manager.parametric_graph.features[-1].kind, 'chamfer')
+        owner.step_timeline('last')
         updated = manager.parametric_graph
         self.assertIsNone(owner.timeline_preview)
         self.assertFalse(manager.interaction_locked)

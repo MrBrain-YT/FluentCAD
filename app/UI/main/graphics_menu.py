@@ -1,6 +1,8 @@
 """Quick access to supported rendering settings from Display Settings."""
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from UI.main.icons import tool_icon
+from UI.main.navigation_ui_menu import bind_navigation_text
 from UI.main.scene_lighting import SceneLighting
 from UI.model.graphics_options import GRAPHICS_PRESET_NAMES, SCENE_LIGHTING, GraphicsOptions
 from UI.model.automatic_graphics import AutomaticGraphics
@@ -11,6 +13,10 @@ class GraphicsMenu:
         self.owner = owner
         self.preset_menu = QtWidgets.QMenu('Graphics Preset', menu)
         self.effects_menu = QtWidgets.QMenu('Effects', menu)
+        self.preset_menu.setIcon(tool_icon('nav_display'))
+        self.effects_menu.setIcon(tool_icon('view_options'))
+        self.preset_menu.setToolTipsVisible(True)
+        self.effects_menu.setToolTipsVisible(True)
         menu.insertMenu(before, self.preset_menu)
         menu.insertMenu(before, self.effects_menu)
         group = QtGui.QActionGroup(self.preset_menu)
@@ -28,7 +34,6 @@ class GraphicsMenu:
             ('advanced_transparency', 'Advanced Transparency',
              'Blend intersecting transparent surfaces accurately. Uses more graphics resources.'),
         )
-        self.effects_menu.setToolTipsVisible(True)
         for key, label, tip in effects:
             action = self.effects_menu.addAction(label)
             action.setCheckable(True)
@@ -36,9 +41,10 @@ class GraphicsMenu:
             action.triggered.connect(lambda enabled, key=key: self.set_effect(key, enabled))
             self.effects[key] = action
         self.lighting = SceneLighting(owner, owner.plotter.renderer, self.effects_menu)
-        self.automatic=None
-        if (window:=getattr(owner.plotter,'ren_win',None)) is not None and hasattr(window,'AddObserver'):
-            self.automatic=AutomaticGraphics(window,owner.plotter.renderer,self._automatic_context,lighting=self.lighting)
+        self.automatic = None
+        if (window := getattr(owner.plotter, 'ren_win', None)) is not None and hasattr(window, 'AddObserver'):
+            self.automatic = AutomaticGraphics(window, owner.plotter.renderer, self._automatic_context,
+                                               lighting=self.lighting)
             self.effects_menu.destroyed.connect(self.automatic.close)
         self.presets['Automatic'].setToolTip(
             'Adapts optional effects to sustained native render pressure, then restores them after fast frames.')
@@ -52,6 +58,7 @@ class GraphicsMenu:
             self.lighting_actions[label] = action
         self.preset_menu.aboutToShow.connect(self.sync)
         self.effects_menu.aboutToShow.connect(self.sync)
+        bind_navigation_text(owner, self.effects_menu)
         self.sync()
 
     def _automatic_context(self):

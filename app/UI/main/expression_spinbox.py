@@ -5,6 +5,8 @@ from UI.model.document_units import LENGTH_UNITS
 
 
 class ExpressionSpinBox(QtWidgets.QDoubleSpinBox):
+    compact_length = False
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.length_scale = 1.
@@ -83,7 +85,11 @@ class ExpressionSpinBox(QtWidgets.QDoubleSpinBox):
             return saved[0]
         scale = getattr(self, 'length_scale', 1.)
         if scale == 1.:
-            return super().textFromValue(value)
+            text = super().textFromValue(value)
+            point = self.locale().decimalPoint()
+            if self.compact_length and point in text:
+                return text.rstrip(self.locale().zeroDigit()).rstrip(point)
+            return text
         locale = self.locale()
         return locale.toString(value / scale, 'f', 8).replace(locale.groupSeparator(), '').rstrip('0').rstrip(locale.decimalPoint())
 
@@ -100,5 +106,5 @@ class ExpressionSpinBox(QtWidgets.QDoubleSpinBox):
     def set_length_unit(self, unit):
         self.length_unit = unit
         self.length_scale = LENGTH_UNITS[unit]
-        self.setSuffix(f' {unit}' if unit != 'mm' else '')
+        self.setSuffix(f' {unit}' if unit != 'mm' or self.compact_length else '')
         self.lineEdit().setText(self.prefix() + self.textFromValue(self.value()) + self.suffix())

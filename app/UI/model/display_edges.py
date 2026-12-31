@@ -6,6 +6,7 @@ import numpy as np
 from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve
 from OCP.GCPnts import GCPnts_TangentialDeflection
+from OCP.Standard import Standard_Failure
 import pyvista as pv
 
 
@@ -45,7 +46,8 @@ def _seam_edges(part):
     return {edge for edge in closed if incidents[edge] == 1}
 
 
-def _sample(edge, linear_deflection, angular_deflection):
+def sample_display_edge(edge, linear_deflection, angular_deflection):
+    """Return curvature-adaptive display points in the underlying curve's direction."""
     if BRep_Tool.Degenerated_s(edge.wrapped):
         return None
     curve = BRepAdaptor_Curve(edge.wrapped)
@@ -76,7 +78,7 @@ def build_display_curves(part, *, linear_deflection=None, angular_deflection=.12
     seams = _seam_edges(part)
     curves = []
     for edge_id, edge in enumerate(part.edges()):
-        points = _sample(edge, linear_deflection, angular_deflection)
+        points = sample_display_edge(edge, linear_deflection, angular_deflection)
         if points is not None:
             curves.append(DisplayCurve(edge_id, frozenset(owners.get(edge, [])), edge in seams, points))
     return tuple(curves)
@@ -99,3 +101,45 @@ def display_edge_mesh(curves, hidden=(), *, include_seams=False):
     mesh = pv.PolyData(np.concatenate([curve.points for curve in paths]), lines=connectivity)
     mesh.cell_data[DISPLAY_EDGE_ID] = np.asarray([curve.edge_id for curve in paths], dtype=np.int32)
     return mesh
+
+
+def posed_display_curves(previous, current, curves):
+    """Keep the original samples only for a verified one-to-one rigid pose."""
+    if not curves or previous is None or current is None:
+        return None
+    try:
+        old, new = previous.entities('Solid'), current.entities('Solid')
+        if not old or len(old) != len(new):
+            return None
+        poses = []
+        for a, b in zip(old, new, strict=True):
+            if not a.IsPartner(b) or a.Orientation() != b.Orientation():
+                return None
+            delta = b.Location().Divided(a.Location())
+            tr = delta.Transformation()
+            if tr.IsNegative() or abs(tr.ScaleFactor() - 1.) > 1.e-10:
+                return None
+            matrix = None if delta.IsIdentity() else np.array(
+                [[tr.Value(i, j) for j in (1, 2, 3, 4)] for i in (1, 2, 3)])
+            poses.append((delta, matrix))
+        before, after = previous.entities('Edge'), current.entities('Edge')
+        if len(before) != len(after):
+            return None
+        output = []
+        for curve in curves:
+            if not curve.bodies:
+                return None
+            i = curve.edge_id
+            # A genuinely shared boundary is safe when all owners carry
+            # the same edge to the same location and orientation.
+            if not all(before[i].Moved(poses[j][0]).IsEqual(after[i]) for j in curve.bodies):
+                return None
+            _, matrix = poses[next(iter(curve.bodies))]
+            if matrix is None:
+                output.append(curve)
+            else:
+                points = curve.points @ matrix[:, :3].T + matrix[:, 3]
+                output.append(DisplayCurve(i, curve.bodies, curve.seam, points))
+        return tuple(output)
+    except (AttributeError, IndexError, TypeError, ValueError, Standard_Failure):
+        return None

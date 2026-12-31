@@ -15,7 +15,7 @@ from UI.model.component_graph import (
 )
 from UI.model.mesh_component_motion import MESH_COMPONENT_POSE, MeshOccurrencePose
 from UI.model.component_placement import (
-    COMPONENT_PLACEMENT_KINDS, PLACEMENT_KIND,
+    COMPONENT_PLACEMENT_KINDS, PLACEMENT_KIND, POSITION_SET_KIND,
 )
 
 
@@ -93,7 +93,7 @@ def _actual_rigid_motion(graph, before_id, after_id, members):
     if not callable(getattr(before, 'solids', None)) or not callable(getattr(after, 'solids', None)):
         return None
     old_ids, new_ids = graph.body_names.get(before_id, ()), graph.body_names.get(after_id, ())
-    old, new = list(before.solids()), list(after.solids())
+    old, new = before.entities('Solid'), after.entities('Solid')
     if not members or len(old) != len(old_ids) or len(new) != len(new_ids):
         return None
     old_counts, new_counts = Counter(old_ids), Counter(new_ids)
@@ -102,7 +102,7 @@ def _actual_rigid_motion(graph, before_id, after_id, members):
     for identity in sorted(members):
         if old_counts[identity] != 1 or new_counts[identity] != 1:
             return None
-        a, b = old_by_id[identity].wrapped, new_by_id[identity].wrapped
+        a, b = old_by_id[identity], new_by_id[identity]
         if not a.IsPartner(b) or a.Orientation() != b.Orientation():
             return None
         delta = b.Location().Transformation().Multiplied(a.Location().Transformation().Inverted())
@@ -126,9 +126,10 @@ class ComponentOriginFrames:
     def __init__(self, graph):
         self.graph = graph
         self.entries = graph.features if graph is not None else ()
-        records, _, _ = component_occurrence_projection(
+        records, _, owners = component_occurrence_projection(
             SimpleNamespace(features=self.entries, results=graph.results)) if graph is not None else ({}, {}, {})
         self.records = records
+        self._has_bodies = set(owners.values())
         self.rows = {step.id: row for row, step in enumerate(self.entries)}
         self.roots = {record.occurrence.identity: (row, record.occurrence)
                       for row, step in enumerate(self.entries)
@@ -142,6 +143,7 @@ class ComponentOriginFrames:
                        if step.kind == 'component_create' and (record := records.get(step.id)) is not None
                        and record.occurrence.owner_definition_id is not None}
         self._display_frames = {}
+        self._group_carriers = {}
         self.poses = self._pose_events() if graph is not None else ()
 
     def _pose_events(self):
@@ -151,6 +153,21 @@ class ComponentOriginFrames:
                 events.append((row, step, {'occurrence': step.parameters.get('occurrence')}))
             elif step.id in self.graph.results:
                 events.extend((row, step, endpoint) for endpoint in _assembly_endpoints(step))
+                if step.kind == POSITION_SET_KIND and self.nested:
+                    # Empty intermediate assemblies have no own placement
+                    # row. An explicit descendant row proves the branch was
+                    # included. Use just its nearest translated ancestor.
+                    keys = {item['component'] for item in step.parameters['placements']}
+                    for key in keys:
+                        path = self._nested_path(key)
+                        if not path:
+                            continue
+                        parent = None
+                        for item in reversed(path):
+                            if item in keys:
+                                parent = item
+                            elif parent is not None and self.records[item].occurrence.identity not in self._has_bodies:
+                                self._group_carriers[step.id, item] = parent
         return events
 
     def frame_with_witness(self, identity):
@@ -202,6 +219,8 @@ class ComponentOriginFrames:
     def _follows_ancestor(self, path, parent_index, row, step, endpoint):
         """Only captured/grounded children inherit a specific assembly displacement."""
         source_id = path[0]
+        if (carrier := self._group_carriers.get((step.id, source_id))) is not None:
+            return endpoint.get('component') == carrier
         children = endpoint.get('children')
         if step.kind == RIGID_GROUP_KIND:
             if not isinstance(children, dict) or source_id not in children:
@@ -246,9 +265,13 @@ class ComponentOriginFrames:
                 # has a pose; refuse a future workflow without birth proof.
                 return None
             if index == 0:
-                # No current direct reposition command for nested roots.
-                return None
-            follows = self._follows_ancestor(path, index, row, step, endpoint)
+                # A solved group position set gives each independent child
+                # its own motion. Grounded children inherit an ancestor row.
+                if step.kind != POSITION_SET_KIND or endpoint.get('component') != source_id:
+                    return None
+                follows = True
+            else:
+                follows = self._follows_ancestor(path, index, row, step, endpoint)
             if follows is None:
                 return None
             if not follows:

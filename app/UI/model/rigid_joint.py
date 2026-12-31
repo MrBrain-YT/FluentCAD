@@ -1092,13 +1092,14 @@ def isolated_motion_witness(graph, feature):
     if feature.kind not in MOTION_JOINT_KINDS or feature.id not in graph.results:
         raise ValueError('Select an active solved movable joint in the Timeline.')
     prefix = graph.before(feature.id)
+    steps = prefix.features
     moving, stationary, _, _, members, mode = _assembly_joint_arguments(feature)
-    source, _ = _assembly_source(feature.input_id, prefix.features, prefix.results, (moving, stationary))
+    source, _ = _assembly_source(feature.input_id, steps, prefix.results, (moving, stationary))
     moving_origin, stationary_origin, first, second = _origins(
-        moving, stationary, prefix.features, prefix.results, prefix.body_names, source)
+        moving, stationary, steps, prefix.results, prefix.body_names, source)
     if parent_id(feature.parameters) is not None:
         _, first = _carry_with_support(mode, moving_origin, stationary_origin, first, second,
-                                       feature.input_id, prefix.features, prefix.results, prefix.body_names)
+                                       feature.input_id, steps, prefix.results, prefix.body_names)
     if graph.latest_solid is None:
         raise ValueError('No final solid is available for joint animation.')
     final_names = graph.body_names.get(graph.latest_solid_id, ())

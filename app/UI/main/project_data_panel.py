@@ -1,16 +1,20 @@
-"""Local project access next to the Design workspace, not a document tree."""
+"""Local and Fusion Team projects alongside the Design workspace."""
 from pathlib import Path
 from stat import S_ISREG
 from unicodedata import normalize
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from UI.main.button_labels import PanelButton, wrapped_text
 from UI.main.icons import tool_icon
 from UI.main.linked_offline_copy_dialog import choose_linked_offline_copy
 from UI.main.model_change_review import review_hosted_model_change
 from UI.main.panel_inputs import PanelInputs, run_viewport_tool
 from UI.main.portable_project_dialog import _review as review_portable_package
 from UI.main.project_drag_preview import ProjectDragCard, ProjectThumbnails
+from UI.main.project_panel_ui import (
+    PANEL_STYLE, PINNED_ROLE, ConnectionButton, ProjectMark, ProjectRowDelegate, LessonsButton, rule,
+)
 from UI.main.workspace_controls import chrome_button
 from UI.main.project_workspaces import ExampleWorkspace, new_project_file, project_filename, rename_project_file, trash_project_file
 from UI.model.offline_linked_copy import review_linked_offline_copy, write_linked_offline_copy
@@ -33,6 +37,18 @@ def _project_search_text(value):
     # Compare canonically equivalent names, but retain the original filepath
     # for opening; normalize separators so pasted paths work on either OS.
     return normalize('NFC', value).casefold().replace(chr(92), '/')
+
+
+_GUIDE_ROLE = QtCore.Qt.UserRole + 2
+
+
+def _lesson_guide(directory, project):
+    """Read only the bundled notes, never Markdown from a user's project folder."""
+    try:
+        notes = (directory / project.with_suffix('.md').name).read_text(encoding='utf-8')
+    except (OSError, UnicodeError):
+        return '', ''
+    return notes.partition('\n')[0].removeprefix('# ').partition('. ')[-1], notes
 
 
 class ProjectFileList(QtWidgets.QListWidget):
@@ -224,100 +240,125 @@ class ProjectDataPanel(QtWidgets.QFrame):
             'data_panel/online_workspace', 'local', type=str) if self.settings is not None else 'local'
         self.workspace_epoch = 0
         self.examples = None
+        self._lesson_return = None
+        self._panel_language = None
         self.setObjectName('projectDataPanel')
+        self.setStyleSheet(PANEL_STYLE)
         self.setAccessibleName('Data Panel')
         self.setFixedWidth(self.preferred_width)
         layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(10, 7, 10, 8)
-        layout.setSpacing(6)
+        layout.setContentsMargins(11, 7, 11, 8)
+        layout.setSpacing(9)
         header = QtWidgets.QHBoxLayout()
-        label = QtWidgets.QLabel('Local Projects')
+        header.setSpacing(7)
+        header.addWidget(ProjectMark())
+        label = QtWidgets.QLabel('Projects')
         label.setObjectName('projectDataHeading')
         header.addWidget(label, 1)
-        close = chrome_button('close_panel', 'Hide Data Panel', lambda: owner.data_panel_toggle.setChecked(False))
-        close.setObjectName('projectDataClose')
-        header.addWidget(close)
+        self.close_button = chrome_button('close_panel', 'Hide Data Panel',
+                                          lambda: owner.data_panel_toggle.setChecked(False), neutral=True)
+        self.close_button.setObjectName('projectDataClose')
+        self.close_button.setIconSize(QtCore.QSize(14, 14))
+        header.addWidget(self.close_button)
         layout.addLayout(header)
+        layout.addWidget(rule())
+
+        scroll = QtWidgets.QScrollArea(self)
+        scroll.setObjectName('projectDataScroll')
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setFocusPolicy(QtCore.Qt.NoFocus)
+        body = QtWidgets.QWidget()
+        body.setObjectName('projectDataContent')
+        scroll.setWidget(body)
+        self.scroll = scroll
+        layout.addWidget(scroll, 1)
+        layout = QtWidgets.QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
 
         self.workspace = QtWidgets.QComboBox()
         self.workspace.setObjectName('projectWorkspace')
         self.workspace.setAccessibleName('Project workspace')
+        self.workspace.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToContents)
+        self.workspace.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
         self.workspace.addItem('Local Projects', 'local')
+        self.workspace.addItem('Fusion Team', 'fusion')
         self.workspace.addItem('Example', 'example')
         self.workspace.addItem('Shared Folder', 'shared')
         self.workspace.addItem('Project Folder', 'folder')
         self.workspace.addItem('Offline Projects', 'offline')
         workspace_row = QtWidgets.QHBoxLayout()
-        workspace_label = QtWidgets.QLabel('Workspace')
-        workspace_label.setBuddy(self.workspace)
-        workspace_row.addWidget(workspace_label)
+        self.source_label = QtWidgets.QLabel('Source')
+        self.source_label.setObjectName('projectSourceLabel')
+        self.source_label.setBuddy(self.workspace)
+        workspace_row.addWidget(self.source_label)
         workspace_row.addWidget(self.workspace, 1)
-        layout.addLayout(workspace_row)
-        self.offline_mode_button = QtWidgets.QPushButton()
-        self.offline_mode_button.setObjectName('projectOfflineMode')
-        self.offline_mode_button.setCheckable(True)
-        self.offline_mode_button.clicked.connect(self.set_project_offline)
-        self.fusion_team_button = QtWidgets.QPushButton('Fusion Team…')
-        self.fusion_team_button.setObjectName('fusionTeamProjects')
-        self.fusion_team_button.clicked.connect(self.open_fusion_team)
-        connection_row = QtWidgets.QHBoxLayout()
-        connection_row.addWidget(self.offline_mode_button, 1)
-        connection_row.addWidget(self.fusion_team_button, 1)
-        layout.addLayout(connection_row)
-        self._reflect_project_mode()
         if self.project_offline:
             self.workspace.setCurrentIndex(self.workspace.findData('offline'))
         self.folder = QtWidgets.QLabel()
         self.folder.setObjectName('projectDataLocation')
-        layout.addWidget(self.folder)
+        self.folder.setTextFormat(QtCore.Qt.PlainText)
+        self.folder.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
         self.folder.hide()
 
         self.actions = QtWidgets.QWidget()
         actions = QtWidgets.QHBoxLayout(self.actions)
         actions.setContentsMargins(0, 0, 0, 0)
         for key, title, callback in (
-                ('parametric_new', 'New Project…', self.new_project),
-                ('document', 'Open Project…', self.open_project)):
-            button = QtWidgets.QPushButton(tool_icon(key), title)
+                ('new', 'New Project…', self.new_project),
+                ('open', 'Open Project…', self.open_project)):
+            button = PanelButton(tool_icon(key), title)
+            button.setObjectName(key + 'Project')
+            button.setIconSize(QtCore.QSize(18, 18))
             button.clicked.connect(callback)
-            actions.addWidget(button)
+            actions.addWidget(button, 1)
         layout.addWidget(self.actions)
 
         self.shared_actions = QtWidgets.QWidget()
         shared_controls = QtWidgets.QHBoxLayout(self.shared_actions)
         shared_controls.setContentsMargins(0, 0, 0, 0)
-        self.shared_select = QtWidgets.QPushButton('Choose Folder…')
+        self.shared_select = PanelButton('Choose Folder…')
         self.shared_select.setObjectName('chooseSharedProjectFolder')
         self.shared_select.clicked.connect(self.choose_shared_folder)
-        self.shared_import = QtWidgets.QPushButton('Import Copy…')
+        self.shared_import = PanelButton('Import Copy…')
         self.shared_import.setObjectName('importSharedProjectCopy')
         self.shared_import.clicked.connect(self.import_shared_copy)
-        shared_controls.addWidget(self.shared_select)
-        shared_controls.addWidget(self.shared_import)
+        shared_controls.addWidget(self.shared_select, 1)
+        shared_controls.addWidget(self.shared_import, 1)
         layout.addWidget(self.shared_actions)
         self.shared_actions.hide()
-        self.local_folder_button = QtWidgets.QPushButton('Choose Folder…')
+        layout.addLayout(workspace_row)
+        self.fusion_page = None
+        self.local_page = QtWidgets.QWidget()
+        self.source_layout = layout
+        layout.addWidget(self.local_page, 1)
+        layout = QtWidgets.QVBoxLayout(self.local_page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        layout.addWidget(self.folder)
+        self.local_folder_button = PanelButton('Choose Folder…')
         self.local_folder_button.setObjectName('chooseLocalProjectFolder')
         self.local_folder_button.clicked.connect(self.choose_local_folder)
         layout.addWidget(self.local_folder_button)
         self.local_folder_button.hide()
-        self.offline_folder_button = QtWidgets.QPushButton('Choose Offline Folder…')
+        self.offline_folder_button = PanelButton('Choose Offline Folder…')
         self.offline_folder_button.setObjectName('chooseOfflineProjectFolder')
         self.offline_folder_button.clicked.connect(self.choose_offline_folder)
         layout.addWidget(self.offline_folder_button)
         self.offline_folder_button.hide()
-        self.offline_import = QtWidgets.QPushButton('Import Offline Package…')
+        self.offline_import = PanelButton('Import Offline Package…')
         self.offline_import.setObjectName('importOfflineProjectPackage')
         self.offline_import.clicked.connect(self.import_offline_package)
         layout.addWidget(self.offline_import)
         self.offline_import.hide()
         self._session_cloud_transports = {}
-        self.reference_checkout = QtWidgets.QPushButton('Keep Copy from Revision Service…')
+        self.reference_checkout = PanelButton('Keep Copy from Revision Service…')
         self.reference_checkout.setObjectName('keepReferenceProjectCopy')
         self.reference_checkout.clicked.connect(lambda: self.configure_reference_checkout())
         layout.addWidget(self.reference_checkout)
         self.reference_checkout.hide()
-        self.reference_new_file = QtWidgets.QPushButton('Upload as New File')
+        self.reference_new_file = PanelButton('Upload as New File')
         self.reference_new_file.setObjectName('uploadReferenceProjectFile')
         self.reference_new_file.clicked.connect(self.upload_reference_new_file)
         layout.addWidget(self.reference_new_file)
@@ -335,11 +376,20 @@ class ProjectDataPanel(QtWidgets.QFrame):
 
         self.subheading = QtWidgets.QLabel('Recent Projects')
         self.subheading.setObjectName('projectDataSubheading')
-        layout.addWidget(self.subheading)
+        self.subheading.setWordWrap(True)
+        self.result_count = QtWidgets.QLabel()
+        self.result_count.setObjectName('projectDataCount')
+        section = QtWidgets.QHBoxLayout()
+        section.setContentsMargins(0, 5, 0, 0)
+        section.addWidget(self.subheading)
+        section.addWidget(rule(), 1)
+        section.addWidget(self.result_count)
+        layout.addLayout(section)
         self.search = QtWidgets.QLineEdit()
         self.search.setObjectName('projectDataSearch')
-        self.search.setPlaceholderText('Find a local project')
+        self.search.setPlaceholderText('Find a project')
         self.search.setAccessibleName('Find a local project')
+        self.search.addAction(tool_icon('ui_inspect'), QtWidgets.QLineEdit.LeadingPosition)
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.refresh)
         self.search.returnPressed.connect(self.open_selected)
@@ -350,7 +400,8 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.search_field.setAccessibleName('Project search field')
         for label, identity in _PROJECT_SEARCH_FIELDS:
             self.search_field.addItem(label, identity)
-        self.search_field.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.search_field.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToContents)
+        self.search_field.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
         options.addWidget(self.search_field, 1)
         self.pinned_only = QtWidgets.QCheckBox('Pinned only')
         self.pinned_only.setObjectName('projectDataPinnedOnly')
@@ -361,8 +412,13 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.projects.setDragEnabled(True)
         self.projects.setDragDropMode(QtWidgets.QAbstractItemView.DragOnly)
         self.projects.setObjectName('projectDataList')
+        self.projects.setMinimumHeight(116)
         self.projects.setAccessibleName('Projects in the selected workspace')
-        self.projects.setIconSize(QtCore.QSize(24, 24))
+        self.projects.setItemDelegate(ProjectRowDelegate(self.projects))
+        self.projects.setUniformItemSizes(True)
+        self.projects.setMouseTracking(True)
+        self.projects.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
+        self.projects.setIconSize(QtCore.QSize(42, 42))
         self.projects.setTextElideMode(QtCore.Qt.ElideMiddle)
         self.projects.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         self.projects.itemActivated.connect(self.open_item)
@@ -380,9 +436,49 @@ class ProjectDataPanel(QtWidgets.QFrame):
 
         self.empty = QtWidgets.QLabel('No recent projects')
         self.empty.setObjectName('projectDataEmpty')
+        self.empty.setTextFormat(QtCore.Qt.PlainText)
         self.empty.setWordWrap(True)
-        self.empty.setAlignment(QtCore.Qt.AlignTop | QtCore.Qt.AlignLeft)
+        self.empty.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
+        self.empty.setAlignment(QtCore.Qt.AlignTop | QtCore.Qt.AlignHCenter)
         layout.addWidget(self.empty, 1)
+
+        self.guide_button = QtWidgets.QToolButton()
+        self.guide_button.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
+        self.guide_button.setCheckable(True)
+        self.guide_button.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.guide_button.setMinimumHeight(28)
+        self.guide_button.hide()
+        layout.addWidget(self.guide_button)
+        self.guide = QtWidgets.QTextBrowser()
+        self.guide.setOpenLinks(False)
+        self.guide.setMinimumHeight(124)
+        self.guide.document().setDocumentMargin(9)
+        self.guide.hide()
+        layout.addWidget(self.guide, 2)
+        self.guide_button.toggled.connect(self._show_guide)
+        self.projects.currentItemChanged.connect(self._show_guide)
+        self.guide.anchorClicked.connect(self._open_guide_project)
+
+        self.lessons_button = LessonsButton()
+        self.lessons_button.clicked.connect(self.toggle_lessons)
+        layout.addWidget(self.lessons_button)
+        layout = self.source_layout
+        layout.addWidget(rule())
+        self.offline_mode_button = ConnectionButton(cloud=False)
+        self.offline_mode_button.setObjectName('projectOfflineMode')
+        self.offline_mode_button.setCheckable(True)
+        self.offline_mode_button.clicked.connect(self.set_project_offline)
+        self.fusion_team_button = ConnectionButton(cloud=True)
+        self.fusion_team_button.setObjectName('fusionTeamProjects')
+        self.fusion_team_button.clicked.connect(self.open_fusion_team)
+        connection_row = QtWidgets.QHBoxLayout()
+        connection_row.setSpacing(4)
+        connection_row.addWidget(self.offline_mode_button, 6)
+        connection_row.addWidget(self.fusion_team_button, 5)
+        layout.addLayout(connection_row)
+        self._reflect_project_mode()
+        self.control_rows = (connection_row, actions, shared_controls, options)
+        scroll.viewport().installEventFilter(self)
         self.workspace.currentIndexChanged.connect(self._workspace_changed)
         self.search_field.currentIndexChanged.connect(self.refresh)
         self.pinned_only.toggled.connect(self.refresh)
@@ -434,6 +530,7 @@ class ProjectDataPanel(QtWidgets.QFrame):
             self.workspace_parent = parent
             parent.installEventFilter(self)
         self.apply_width()
+        self._arrange_rows()
         if self.startup_refresh and getattr(self.owner, 'documents', None) is not None:
             self.startup_refresh = False
             self.refresh()
@@ -442,19 +539,42 @@ class ProjectDataPanel(QtWidgets.QFrame):
         super().resizeEvent(event)
         if hasattr(self, 'resize_grip'):
             self.resize_grip.setGeometry(self.width() - 7, 0, 7, self.height())
-        if hasattr(self, 'actions'):
-            controls = self.actions.layout()
-            natural = sum(controls.itemAt(i).widget().sizeHint().width() for i in range(controls.count()))
-            margins = self.layout().contentsMargins()
-            compact = self.width() - margins.left() - margins.right() < natural + max(0, controls.spacing())
+        self._arrange_rows()
+
+    def _arrange_rows(self):
+        if not hasattr(self, 'control_rows'):
+            return
+        width = self.scroll.viewport().width()
+        source_width = self.source_label.sizeHint().width() + self.workspace.sizeHint().width() + 8
+        self.source_label.setVisible(width >= source_width)
+        if not self.pinned_only.isHidden():
+            tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+            label = tr('Pinned only')
+            self.pinned_only.setText(label)
+            self.pinned_only.setAccessibleName(label)
+            if self.pinned_only.sizeHint().width() > width:
+                self.pinned_only.setText(wrapped_text(self.pinned_only, width))
+        for field in (self.workspace, self.search_field):
+            field.setToolTip(field.currentText() if field.sizeHint().width() > width else '')
+        if not self.folder.isHidden():
+            path = 'example/Lessons' if self._lesson_return is not None else self.folder.toolTip()
+            self.folder.setText(self.folder.fontMetrics().elidedText(
+                path, QtCore.Qt.ElideMiddle, max(1, width)))
+        for controls in self.control_rows:
+            widths = [controls.itemAt(i).widget().sizeHint().width() for i in range(controls.count())
+                      if not controls.itemAt(i).widget().isHidden()]
+            if len(widths) < 2:
+                continue
+            equal = all(controls.stretch(i) == 1 for i in range(controls.count()))
+            natural = max(widths) * len(widths) if equal else sum(widths)
+            compact = width < natural + max(0, controls.spacing())
             direction = QtWidgets.QBoxLayout.TopToBottom if compact else QtWidgets.QBoxLayout.LeftToRight
             if controls.direction() != direction:
                 controls.setDirection(direction)
-        if hasattr(self, 'folder') and self.folder.toolTip():
-            self.folder.setText(self.folder.fontMetrics().elidedText(
-                self.folder.toolTip(), QtCore.Qt.ElideMiddle, max(1, self.width() - 23)))
 
     def eventFilter(self, watched, event):
+        if event.type() == QtCore.QEvent.Resize and watched is self.scroll.viewport():
+            self._arrange_rows()
         if watched is self.workspace_parent and event.type() == QtCore.QEvent.Resize:
             self.apply_width()
         if watched is getattr(self, 'resize_grip', None):
@@ -495,23 +615,25 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.offline_mode_button.setToolTip(tr('Keep project browsing and saves in the offline folder.'))
         self.workspace.setEnabled(not self.project_offline)
         self.fusion_team_button.setEnabled(not self.project_offline)
+        cloud = self.workspace.currentData() == 'fusion'
+        self.fusion_team_button.setText(tr('Local Projects') if cloud else 'Fusion Team')
+        self.fusion_team_button.set_local_shortcut(cloud)
 
     def open_fusion_team(self):
         if self.project_offline or not self.can_manage():
             return
-        from UI.main.fusion_team_dialog import FusionTeamDialog
-        dialog = FusionTeamDialog(self)
-        try:
-            dialog.exec()
-        finally:
-            dialog.deleteLater()
+        target = 'local' if self.workspace.currentData() == 'fusion' else 'fusion'
+        self.workspace.setCurrentIndex(self.workspace.findData(target))
 
     def _workspace_changed(self):
         self.workspace_epoch += 1
+        if self._lesson_return is not None:
+            self._restore_project_search()
         if self.project_offline and self.workspace.currentData() != 'offline':
             with QtCore.QSignalBlocker(self.workspace):
                 self.workspace.setCurrentIndex(self.workspace.findData('offline'))
         self.refresh()
+        self.scroll.verticalScrollBar().setValue(0)
 
     def set_project_offline(self, enabled):
         enabled = bool(enabled)
@@ -522,6 +644,11 @@ class ProjectDataPanel(QtWidgets.QFrame):
             self._reflect_project_mode()
             return False
         if enabled:
+            if self.fusion_page and self.fusion_page.job:
+                self._reflect_project_mode()
+                self.owner.report_status(self.fusion_page.tr_text(
+                    'Finish or cancel the Fusion Team operation before going offline.'))
+                return False
             thumbnails = self.projects.thumbnails
             thumbnails.pending.clear()
             if thumbnails.running is not None:
@@ -529,7 +656,10 @@ class ProjectDataPanel(QtWidgets.QFrame):
                 tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
                 self.owner.report_status(tr('Wait for the current project preview, then try Work Offline again.'))
                 return False
-            self.online_workspace = self.workspace.currentData()
+            self.online_workspace = (self._restore_project_search() if self._lesson_return is not None
+                                     else self.workspace.currentData())
+            if self.fusion_page:
+                self.fusion_page.disconnect_account()
         self.project_offline = enabled
         self.workspace_epoch += 1
         self.shared_refresh.stop()
@@ -546,6 +676,51 @@ class ProjectDataPanel(QtWidgets.QFrame):
 
     def showing_examples(self):
         return not self.project_offline and self.workspace.currentData() == 'example'
+
+    def _restore_project_search(self):
+        source, query, field = self._lesson_return
+        self._lesson_return = None
+        with QtCore.QSignalBlocker(self.search), QtCore.QSignalBlocker(self.search_field):
+            self.search.setText(query)
+            self.search_field.setCurrentIndex(field)
+        return source
+
+    def _open_guide_project(self, url):
+        item = self.projects.currentItem()
+        if (self._lesson_return is not None and item and item.data(_GUIDE_ROLE)
+                and url.toString() == Path(item.data(QtCore.Qt.UserRole)).name):
+            self.open_item(item)
+
+    def _show_guide(self):
+        item = self.projects.currentItem()
+        notes = item.data(_GUIDE_ROLE) if item and self._lesson_return is not None else None
+        expanded = bool(notes) and self.guide_button.isChecked()
+        self.guide_button.setVisible(bool(notes))
+        self.guide_button.setArrowType(QtCore.Qt.DownArrow if expanded else QtCore.Qt.RightArrow)
+        self.guide.setVisible(expanded)
+        if expanded:
+            self.guide.setMarkdown(notes)
+            self.guide.verticalScrollBar().setValue(0)
+
+    def toggle_lessons(self):
+        source = self.workspace.currentData()
+        if self.project_offline or source not in ('local', 'example'):
+            return
+        if self._lesson_return is None:
+            self._lesson_return = (source, self.search.text(), self.search_field.currentIndex())
+            source = 'example'
+            with QtCore.QSignalBlocker(self.search), QtCore.QSignalBlocker(self.search_field):
+                self.search.clear()
+                self.search_field.setCurrentIndex(0)
+        else:
+            source = self._restore_project_search()
+        with QtCore.QSignalBlocker(self.workspace):
+            self.workspace.setCurrentIndex(self.workspace.findData(source))
+        self.workspace_epoch += 1
+        self.refresh()
+        self.scroll.verticalScrollBar().setValue(0)
+        if not self.projects.isHidden():
+            self.projects.setFocus()
 
     def showing_shared_folder(self):
         return not self.project_offline and self.workspace.currentData() == 'shared'
@@ -1280,12 +1455,83 @@ class ProjectDataPanel(QtWidgets.QFrame):
     def example_workspace(self):
         if self.examples is None:
             self.examples = ExampleWorkspace.from_application()
+        if self._lesson_return is not None:
+            # Keep bundled files intact, including in a read-only installation.
+            # The regular examples' seed marker does not cover subdirectories.
+            return ExampleWorkspace(self.examples.directory / 'Lessons', self.examples.bundled / 'Lessons')
         return self.examples
+
+    def _language_changed(self):
+        if self.fusion_page:
+            self.fusion_page.retranslate()
+        if not self.isHidden():
+            self.refresh()
+
+    def _refresh_labels(self, language, lessons):
+        russian = getattr(language, 'locale', '') == 'Russian'
+        title = 'Учебные проекты' if russian else 'Tutorial projects'
+        self.guide_button.setText('Пошаговая инструкция' if russian else 'Step-by-step guide (RU)')
+        button = self.lessons_button
+        button.setProperty('back', lessons)
+        if lessons:
+            self.subheading.setText(title)
+            button.setText('К проектам' if russian else 'Back to projects')
+            button.setToolTip(button.text())
+        else:
+            button.setText(title)
+            button.setToolTip('Открыть каталог учебных проектов' if russian else 'Browse tutorial projects')
+        self.close_button.setToolTip('Скрыть панель проектов' if russian else 'Hide Data Panel')
+        self.close_button.setAccessibleName(self.close_button.toolTip())
+        self.search.setPlaceholderText('Поиск проектов' if russian else 'Find a project')
+        self.workspace.setAccessibleName('Источник проектов' if russian else 'Project workspace')
+        self.projects.setAccessibleName('Проекты выбранного источника' if russian else 'Projects in the selected workspace')
+        self.resize_grip.setToolTip('Потяните, чтобы изменить ширину панели' if russian else
+                                    'Drag to resize the project panel')
+        self.resize_grip.setAccessibleName('Изменить ширину панели проектов' if russian else 'Resize project panel')
+        if language is None:
+            return
+        # The shell creates its language service after the workspace.
+        if self._panel_language is not language:
+            self._panel_language = language
+            if changed := getattr(language, 'changed', None):
+                changed.connect(self._language_changed)
+        for control in (self.subheading, self.empty, self.local_folder_button,
+                        self.offline_folder_button, self.offline_import, self.reference_checkout,
+                        self.reference_new_file, self.shared_select, self.shared_import):
+            language.translate(control)
+        for identity, label in (('local', 'Local Projects'), ('example', 'Example'),
+                                ('shared', 'Shared Folder'), ('folder', 'Project Folder'),
+                                ('offline', 'Offline Projects')):
+            self.workspace.setItemText(self.workspace.findData(identity), language.text(label))
+        self.search_field.setAccessibleName(language.text('Project search field'))
+        for index, (label, _) in enumerate(_PROJECT_SEARCH_FIELDS):
+            self.search_field.setItemText(index, language.text(label))
 
     def refresh(self):
         documents = getattr(self.owner, 'documents', None)
         if documents is None:
             return
+        cloud = not self.project_offline and self.workspace.currentData() == 'fusion'
+        self.local_page.setVisible(not cloud)
+        self._reflect_project_mode()
+        old_watch = self.shared_watcher.directories()
+        if old_watch and old_watch != [self._watched_folder()]:
+            self.shared_watcher.removePaths(old_watch)
+        if cloud:
+            self.actions.hide()
+            self.shared_actions.hide()
+            self.projects.thumbnails.pending.clear()
+            self._refresh_labels(getattr(self.owner, 'shell_language', None), False)
+            if self.fusion_page is None:
+                from UI.main.fusion_team_dialog import FusionTeamPanel
+                self.fusion_page = FusionTeamPanel(self)
+                self.source_layout.insertWidget(self.source_layout.indexOf(self.local_page) + 1,
+                                                self.fusion_page, 1)
+            self.fusion_page.show()
+            self._arrange_rows()
+            return
+        if self.fusion_page:
+            self.fusion_page.hide()
         selected = self.projects.currentItem()
         previous = selected.data(QtCore.Qt.UserRole) if selected else None
         offline = self.showing_offline_folder()
@@ -1296,6 +1542,9 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.projects.clear()
         pinned = () if offline else documents.read_paths('pinned')
         examples = self.showing_examples()
+        lessons = examples and self._lesson_return is not None
+        language = getattr(self.owner, 'shell_language', None)
+        self.lessons_button.setVisible(not offline and self.workspace.currentData() in ('local', 'example'))
         shared = self.showing_shared_folder()
         local = self.showing_local_folder()
         can_pin = not shared and not examples and not offline
@@ -1316,9 +1565,6 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.subheading.setText('Offline Projects' if offline else 'Shared Projects' if shared else 'Example Projects' if examples else
                                 'Project Folder' if local else 'Recent Projects')
         error = None
-        old_watch = self.shared_watcher.directories()
-        if old_watch and old_watch != [self._watched_folder()]:
-            self.shared_watcher.removePaths(old_watch)
         if shared or local or offline:
             try:
                 workspace = self.offline_folder() if offline else self.shared_folder() if shared else self.local_folder()
@@ -1326,7 +1572,6 @@ class ProjectDataPanel(QtWidgets.QFrame):
                 paths = [str(path) for path in entries]
                 folder = str(workspace.path)
                 self.folder.setToolTip(folder)
-                self.folder.setText(self.folder.fontMetrics().elidedText(folder, QtCore.Qt.ElideMiddle, self.width() - 23))
                 self.folder.show()
                 self.shared_import.setEnabled(shared)
                 self.offline_import.setEnabled(offline)
@@ -1342,10 +1587,14 @@ class ProjectDataPanel(QtWidgets.QFrame):
                 paths = [str(path) for path in workspace.projects()]
                 folder = str(workspace.directory)
                 self.folder.setToolTip(folder)
-                self.folder.setText(self.folder.fontMetrics().elidedText(folder, QtCore.Qt.ElideMiddle, self.width() - 23))
                 self.folder.show()
             except (OSError, ValueError) as exc:
                 paths, error = (), str(exc)
+                if lessons:
+                    location = 'example/Lessons'
+                    error = (f'Не удалось открыть учебные проекты из {location}.'
+                             if getattr(language, 'locale', '') == 'Russian' else
+                             f'Could not open the tutorial projects in {location}.')
         else:
             paths = dict.fromkeys([*pinned, *documents.read_paths('recent')])
         query = _project_search_text(self.search.text()).split()
@@ -1355,12 +1604,27 @@ class ProjectDataPanel(QtWidgets.QFrame):
             if restrict_pins and path not in pinned_paths:
                 continue
             project = Path(path)
+            subtitle, notes = _lesson_guide(workspace.bundled, project) if lessons else ('', '')
             candidate = project.stem if field == 'name' else str(project.parent) if field == 'folder' else path
+            if subtitle and field != 'folder':
+                candidate += ' ' + subtitle
             if query and not all(word in _project_search_text(candidate) for word in query):
                 continue
-            title = ('★  ' if path in pinned else '') + project.stem
-            item = QtWidgets.QListWidgetItem(tool_icon('document'), title if examples or shared or local or offline else f'{title}\n{project.parent}')
+            title = ('★  ' if path in pinned_paths else '') + project.stem
+            if subtitle:
+                title += '\n' + subtitle
+            icon = tool_icon('document')
+            if notes:
+                # Show the bundled thumbnail immediately while the user's
+                # current geometry is tessellated in the background.
+                thumbnail = workspace.bundled / project.with_suffix('.png').name
+                if thumbnail.is_file():
+                    icon = QtGui.QIcon(str(thumbnail))
+            item = QtWidgets.QListWidgetItem(icon, title if examples or shared or local or offline else f'{title}\n{project.parent}')
+            if notes:
+                item.setData(_GUIDE_ROLE, notes)
             item.setData(QtCore.Qt.UserRole, path)
+            item.setData(PINNED_ROLE, path in pinned_paths)
             if shared and project.suffix.casefold() == PACKAGE_SUFFIX:
                 tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
                 item.setText(f"{title} · {tr('Shared package')}")
@@ -1377,6 +1641,7 @@ class ProjectDataPanel(QtWidgets.QFrame):
             if path == previous:
                 self.projects.setCurrentItem(item)
         have_results = bool(self.projects.count())
+        self.result_count.setText(str(self.projects.count()))
         self.projects.setVisible(have_results)
         self.empty.setVisible(not have_results)
         self.empty.setText(error or ('No matching projects' if query else
@@ -1387,26 +1652,9 @@ class ProjectDataPanel(QtWidgets.QFrame):
                                      'No projects in this folder' if local else 'No recent projects'))
         if have_results and self.projects.currentRow() < 0:
             self.projects.setCurrentRow(0)
-        language = getattr(self.owner, 'shell_language', None)
-        if language is not None:
-            language.translate(self.subheading)
-            language.translate(self.empty)
-            language.translate(self.pinned_only)
-            language.translate(self.local_folder_button)
-            self._reflect_project_mode()
-            language.translate(self.offline_folder_button)
-            language.translate(self.offline_import)
-            language.translate(self.reference_checkout)
-            language.translate(self.reference_new_file)
-            language.translate(self.shared_select)
-            language.translate(self.shared_import)
-            for identity, label in (('local', 'Local Projects'), ('example', 'Example'),
-                                    ('shared', 'Shared Folder'), ('folder', 'Project Folder'),
-                                    ('offline', 'Offline Projects')):
-                self.workspace.setItemText(self.workspace.findData(identity), language.text(label))
-            self.search_field.setAccessibleName(language.text('Project search field'))
-            for index, (label, _) in enumerate(_PROJECT_SEARCH_FIELDS):
-                self.search_field.setItemText(index, language.text(label))
+        self._refresh_labels(language, lessons)
+        self._show_guide()
+        self._arrange_rows()
 
     def can_manage(self):
         if not self.owner.documents.can_switch():
@@ -1666,16 +1914,21 @@ class ProjectDataPanel(QtWidgets.QFrame):
             menu.addAction(tr('Keep Local Copy for Offline Use'), lambda: self.keep_offline_copy(path))
             menu.addAction(tr('Project File Details…'), lambda: self.show_file_details(path, shared=True))
             return menu
-        menu.addAction('Open Project…', lambda: documents.open_file(path=path))
-        menu.addAction('Rename Project…', lambda: self.rename_project(path))
-        menu.addAction('Delete Project…', lambda: self.delete_project(path))
-        menu.addAction('Project File Details…', lambda: self.show_file_details(path))
+        tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+        menu.addAction(tool_icon('open'), tr('Open Project…'), lambda: documents.open_file(path=path))
+        rename = menu.addAction(tool_icon('save_as'), tr('Rename Project…'), lambda: self.rename_project(path))
+        remove = menu.addAction(tool_icon('delete_body'), tr('Delete Project…'), lambda: self.delete_project(path))
+        for action, sequence in ((rename, 'F2'), (remove, 'Delete')):
+            action.setShortcutContext(QtCore.Qt.WidgetShortcut)
+            action.setShortcut(QtGui.QKeySequence(sequence))
+        menu.addAction(tool_icon('document'), tr('Project File Details…'), lambda: self.show_file_details(path))
         menu.addSeparator()
         if send := getattr(self.owner, 'send_project_to_printing_workspace', None):
-            menu.addAction('Send to 3D Printing', lambda: send(path))
-        menu.addAction('Unpin project' if pinned else 'Pin project', lambda: documents.pin(path, not pinned))
+            menu.addAction(tool_icon('utilities_printing'), tr('Send to 3D Printing'), lambda: send(path))
+        menu.addAction(tool_icon('pin'), tr('Unpin project' if pinned else 'Pin project'),
+                       lambda: documents.pin(path, not pinned))
         if not self.showing_examples() and not self.showing_local_folder():
-            menu.addAction('Remove from recent projects', lambda: documents.remove_recent(path))
+            menu.addAction(tr('Remove from recent projects'), lambda: documents.remove_recent(path))
         return menu
 
     def project_menu(self, point):

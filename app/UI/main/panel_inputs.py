@@ -19,8 +19,13 @@ class PanelInputs:
         previous_dialog = self.active_dialog
         panel = owner.operation_panel
         scroll_area = getattr(owner, 'operation_scroll', None)
-        scroll = scroll_area.verticalScrollBar() if scroll_area is not None else None
-        old_scroll = scroll.value() if scroll is not None else 0
+        positions = []
+        if scroll_area is not None:
+            positions = [(bar, bar.value()) for bar in
+                         (scroll_area.horizontalScrollBar(), scroll_area.verticalScrollBar())]
+        if (actions := getattr(panel, 'action_area', None)) is not None:
+            bar = actions.verticalScrollBar()
+            positions.append((bar, bar.value()))
         previous_focus = QtWidgets.QApplication.focusWidget()
         if previous_focus is not None and not panel.isAncestorOf(previous_focus):
             previous_focus = None
@@ -73,7 +78,7 @@ class PanelInputs:
                     widget.show()
                 if prior_buttons is not None:
                     panel.host_buttons(prior_buttons[0])
-                elif hasattr(panel,'host_buttons') and previous:
+                elif hasattr(panel, 'host_buttons') and previous:
                     # Restore navigation for a nested editor even if its
                     # previous host did not have a detachable button box.
                     panel.host_buttons(previous_dialog if previous_dialog in previous else previous[-1])
@@ -81,12 +86,13 @@ class PanelInputs:
                 if hasattr(owner.operation_panel, 'queue_reposition'):
                     owner.operation_panel.queue_reposition()
                 layout.activate()
-                if scroll is not None and isValid(scroll):
-                    scroll.setValue(old_scroll)
                 if (previous_focus is not None and isValid(previous_focus)
                         and panel.isAncestorOf(previous_focus)
                         and previous_focus.isVisible() and previous_focus.isEnabled()):
                     previous_focus.setFocus(QtCore.Qt.OtherFocusReason)
+                for bar, value in positions:
+                    if isValid(bar):
+                        bar.setValue(value)
             else:
                 owner.operation_panel.hide()
             if palette is not None:

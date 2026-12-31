@@ -220,6 +220,31 @@ def body_index_for_face(shape, face_index):
     return matches[0] if len(matches) == 1 else None
 
 
+def bodies_for_faces(shape, indices):
+    """Resolve a set of face owners in one pass over the unchanged solid."""
+    indices = tuple(indices)
+    if len(indices) == 1:
+        return {body_index_for_face(shape, indices[0])}
+    _require_solid(shape)
+    faces = list(shape.faces())
+    owners = set()
+    wanted = {}
+    for i in indices:
+        if type(i) is not int or not 0 <= i < len(faces):
+            owners.add(None)
+        else:
+            wanted.setdefault(hash(faces[i].wrapped), []).append((faces[i], set()))
+    for index, body in enumerate(shape.solids()):
+        for candidate in body.faces():
+            for face, matches in wanted.get(hash(candidate.wrapped), ()):
+                if candidate.is_same(face):
+                    matches.add(index)
+    for bucket in wanted.values():
+        for _, matches in bucket:
+            owners.add(next(iter(matches)) if len(matches) == 1 else None)
+    return owners
+
+
 def apply_to_body(shape, body_index, operation):
     _require_solid(shape)
     solids = list(shape.solids())

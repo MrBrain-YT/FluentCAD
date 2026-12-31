@@ -69,6 +69,22 @@ class TimelineGeometryViewportTest(unittest.TestCase):
         self.assertIs(m.parametric_graph, graph)
         self.assertEqual(graph.to_data(), original)
 
+    def test_rebuild_keeps_marker_without_painting_last_extrusion_as_a_selection(self):
+        from UI.model.feature_graph import FeatureGraph
+        owner, graph = self.viewport()
+        manager = owner.action_manager
+        manager.install_parametric_graph(FeatureGraph(graph.features[:2]), reset_history=True)
+        owner.refresh_timeline()
+        self.assertEqual(owner.timeline_widget.currentRow(), 2)
+        self.assertEqual(owner.timeline_widget.marker_row, 2)
+        self.assertFalse(owner.timeline_widget.selectedItems())
+        self.assertIsNone(manager.timeline_geometry_actor)
+        self.click(owner, 2)
+        self.assertEqual(len(self.face_ids(manager)), 6)
+        self.assertLess(manager.timeline_geometry_actor.GetProperty().GetOpacity(), .5)
+        owner.timeline_widget.clearSelection()
+        self.assertIsNone(manager.timeline_geometry_actor)
+
     def test_hide_show_disables_overlay_until_that_body_is_visible_again(self):
         owner, graph = self.viewport()
         m = owner.action_manager

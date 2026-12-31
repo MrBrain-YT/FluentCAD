@@ -204,11 +204,13 @@ class SheetCornerReliefPanelTest(unittest.TestCase):
         cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
     def test_preview_cancel_and_timeline_edit(self):
+        from test_sketch_scene_constraints import dispose_viewport_test_widget
+
         plotter = pv.Plotter(off_screen=True, window_size=(460, 360))
         self.addCleanup(plotter.close)
         owner = LayoutManager.__new__(LayoutManager)
         owner.window = QtWidgets.QMainWindow()
-        self.addCleanup(owner.window.close)
+        self.addCleanup(dispose_viewport_test_widget, owner.window)
         owner.report_status = Mock()
         owner.action_manager = manager = ActionManager(plotter)
         manager.document_units = 'cm'
@@ -218,6 +220,7 @@ class SheetCornerReliefPanelTest(unittest.TestCase):
         original = manager.parametric_graph
 
         def drive(dialog, *, accept, setback):
+            self.addCleanup(dispose_viewport_test_widget, dialog)
             self.assertEqual(dialog.objectName(), 'sheetCornerRelief')
             field = dialog.findChild(QtWidgets.QLineEdit, 'sheetCornerReliefSetback')
             field.setText(setback)

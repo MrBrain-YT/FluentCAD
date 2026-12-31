@@ -162,7 +162,7 @@ class RadialDimensionNativeHistoryTest(unittest.TestCase):
                 self.assertEqual(manager.history_edit_graph.feature_step(sketch.id).parameters['constraints'][0]['value'],
                                  'nominal + 1')
 
-    def test_an_active_editor_or_unrelated_edit_is_neither_rolled_back_nor_consumed(self):
+    def test_an_active_editor_blocks_undo_and_placement_has_its_own_step(self):
         sketch, graph = scene_fixture._model(driven=True)
         manager = self.viewport(sketch, graph)
         self.assertTrue(manager.convert_history_radial_dimension(0))
@@ -173,8 +173,11 @@ class RadialDimensionNativeHistoryTest(unittest.TestCase):
         self.assertEqual(len(manager._constraint_changes), 1)
         manager.history_dimension_editor_index = None
         manager.history_edit_graph = decision.with_dimension_placement(sketch.id, 0, (12., 3.))
-        self.assertFalse(manager.undo_solid())
+        self.assertEqual(len(manager._constraint_changes), 2)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.history_edit_graph.to_data(), decision.to_data())
         self.assertEqual(len(manager._constraint_changes), 1)
+        self.assertTrue(manager.redo_solid())
         self.assertEqual(manager.history_edit_graph.feature_step(sketch.id).parameters['constraints'][0]['placement'],
                          [12., 3.])
 

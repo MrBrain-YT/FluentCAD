@@ -1,7 +1,10 @@
 """A command menu and its pinned ribbon buttons."""
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from UI.main.ribbon_families import command_families, distinct_buttons, sketch_button_variants
 from UI.main.ribbon_help import show_ribbon_help
+from UI.main.ribbon_language import RUSSIAN
+from UI.main.ribbon_menu import RibbonMenu
 
 
 def show_plain_shortcut_help(widget, action, point, bounds, tip, translate):
@@ -39,6 +42,7 @@ SHORT_TITLES = {
     'inspect': 'Measure', 'plane': 'Plane', 'shell': 'Shell', 'fillet_all': 'Fillet',
     'chamfer_all': 'Chamfer', 'fillet_selected': 'Fillet', 'chamfer_selected': 'Chamfer',
     'curve': 'Arc', 'dimension': 'Dimension',
+    'rigid_joint_aligned': 'Rigid joint', 'parametric_parameters': 'Parameters', 'external_component': 'Component',
 }
 
 
@@ -60,26 +64,24 @@ CONSTRAINT_RIBBON_HELP = {
 
 
 def add_ribbon_menu_sections(menu, commands):
-    commands = tuple(commands)
-    families = {}
-    for action in commands:
-        if family := action.property('commandFamily'):
-            families.setdefault(family, []).append(action)
-    for title, rows in families.items():
+    for title, rows in menu.group.families.items():
         submenu = RibbonCommandMenu(menu.group, parent=menu)
-        submenu.setTitle(title)
+        submenu.menuAction().setProperty('shellLiteralText', True)
+        menu.family_menus[title] = submenu
         submenu.setIcon(rows[0].icon())
         menu.insertMenu(rows[0], submenu)
         for action in rows:
             menu.removeAction(action)
             submenu.addAction(action)
+    menu.translate_families()
 
     advanced = [action for action in commands if action.property('advancedConstraint')]
     if advanced:
         for action in advanced:
             menu.removeAction(action)
-        menu.addSeparator()
-        submenu = menu.addMenu('Advanced constraints')
+        submenu = RibbonCommandMenu(menu.group, parent=menu)
+        submenu.setTitle('Advanced constraints')
+        menu.addMenu(submenu)
         submenu.addActions(advanced)
         submenu.setToolTipsVisible(True)
 
@@ -110,22 +112,53 @@ class RibbonCaption(QtWidgets.QToolButton):
     def minimumSizeHint(self):
         return self.sizeHint()
 
+    def paintEvent(self, event):
+        # Keep the public caption intact. Some Windows UI fonts lack U+25BE.
+        option = QtWidgets.QStyleOptionToolButton()
+        self.initStyleOption(option)
+        title = self.text().removesuffix('  ▾')
+        option.text = title + '    '
+        painter = QtWidgets.QStylePainter(self)
+        painter.drawComplexControl(QtWidgets.QStyle.CC_ToolButton, option)
+        x = (self.width() + self.fontMetrics().horizontalAdvance(title)) / 2 + 2
+        y = self.height() / 2
+        painter.setRenderHint(QtGui.QPainter.Antialiasing)
+        painter.setPen(QtGui.QPen(option.palette.buttonText(), 1.4, QtCore.Qt.SolidLine,
+                                QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
+        dy = -1.6 if self.isDown() else 1.6
+        painter.drawPolyline([QtCore.QPointF(x - 3, y - dy / 2), QtCore.QPointF(x, y + dy),
+                              QtCore.QPointF(x + 3, y - dy / 2)])
+        painter.end()
+
+    def _open_menu(self):
+        menu = self.menu()
+        if not menu.isVisible():
+            menu.setAttribute(QtCore.Qt.WA_NoMouseReplay)
+            menu.popup(self.mapToGlobal(QtCore.QPoint(0, self.height())))
+
+    def mousePressEvent(self, event):
+        if event.button() == QtCore.Qt.LeftButton:
+            self._open_menu()
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
     def keyPressEvent(self, event):
         if event.key() in (QtCore.Qt.Key_Down, QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter, QtCore.Qt.Key_Space):
-            self.menu().popup(self.mapToGlobal(self.rect().bottomLeft() + QtCore.QPoint(0, 1)))
+            self._open_menu()
             event.accept()
         else:
             super().keyPressEvent(event)
 
 
-class RibbonCommandMenu(QtWidgets.QMenu):
+class RibbonCommandMenu(RibbonMenu):
     """A regular Qt command menu with separate per-row toolbar options."""
 
     def __init__(self, group, parent=None):
-        super().__init__(parent if parent is not None else group)
+        super().__init__(group, parent if parent is not None else group)
+        self.family_menus = {}
         self.setObjectName('constraintCommandMenu' if group.constraint_panel else 'ribbonCommandMenu')
         self.constraint_panel = group.constraint_panel
-        self.group = group
         self.setToolTipsVisible(True)
         self._pin_actions = group.pin_actions
         self._options = QtWidgets.QMenu(self)
@@ -143,35 +176,53 @@ class RibbonCommandMenu(QtWidgets.QMenu):
         if self.constraint_panel:
             self.hovered.connect(self._hide_constraint_help)
 
+    def translate_families(self):
+        for title, menu in self.family_menus.items():
+            menu.setTitle(self.group.family_title(title))
+
     def _hide_constraint_help(self, *_):
         if self._help is not None:
             self._help.hide()
 
+    def add_pin_menu(self):
+        pinning = RibbonMenu(self.group, self, pin_list=True)
+        pinning.setTitle('Pin commands')
+        pinning.menuAction().setProperty('toolbarCustomization', True)
+        self.addMenu(pinning)
+        return pinning
+
     def event(self, event):
         group = getattr(self, 'group', None)
-        if group is not None and not self.constraint_panel and event.type() == QtCore.QEvent.ToolTip:
+        if event.type() == QtCore.QEvent.Leave and getattr(self, 'constraint_panel', False):
+            self._hide_constraint_help()
+        if group is not None and event.type() == QtCore.QEvent.ToolTip:
             action = self.actionAt(event.pos())
-            if action is not None and (reason := action.property('contextDisabledReason')):
-                QtWidgets.QToolTip.showText(event.globalPos(), reason, self)
+            point = event.globalPos()
+            self._hide_constraint_help()
+            pin = self.pin_rect(action)
+            dots = self.options_rect(action)
+            if pin.contains(event.pos()):
+                pinned = self._pin_actions[action.property('toolKey')].isChecked()
+                title = 'Unpin from toolbar' if pinned else 'Pin to Toolbar'
+                QtWidgets.QToolTip.showText(point, group.localize(title), self, pin)
                 return True
-            if action is not None and not self.options_rect(action).contains(event.pos()):
-                point, bounds = event.globalPos(), self.actionGeometry(action)
+            if dots.contains(event.pos()):
+                QtWidgets.QToolTip.showText(point, group.localize('Command options'), self, dots)
+                return True
+            if action is not None and (reason := action.property('contextDisabledReason')):
+                QtWidgets.QToolTip.showText(point, reason, self)
+                return True
+            if self.constraint_panel:
+                if (action is not None and not action.property('advancedConstraint')
+                        and action.property('toolKey') and action.isEnabled()):
+                    self._show_constraint_help(action)
+                return True
+            if action is not None:
+                bounds = self.actionGeometry(action)
                 if (show_ribbon_help(self, action, point, bounds, group.locale)
                         or show_plain_shortcut_help(self, action, point, bounds,
-                                                   group.translate(action.toolTip()), group.translate)):
+                                                   group.localize(action.toolTip()), group.translate)):
                     return True
-        if getattr(self, 'constraint_panel', False):
-            if event.type() == QtCore.QEvent.ToolTip:
-                action = self.actionAt(event.pos())
-                if (action is not None and not action.property('advancedConstraint')
-                        and action.property('toolKey') and action.isEnabled()
-                        and not self.options_rect(action).contains(event.pos())):
-                    self._show_constraint_help(action)
-                else:
-                    self._hide_constraint_help()
-                return True
-            if event.type() == QtCore.QEvent.Leave:
-                self._hide_constraint_help()
         return super().event(event)
 
     def _show_constraint_help(self, action):
@@ -181,8 +232,9 @@ class RibbonCommandMenu(QtWidgets.QMenu):
             self._help.setTextFormat(QtCore.Qt.PlainText)
             self._help.setWordWrap(True)
             self._help.setFixedWidth(278)
-            self._help.setStyleSheet('background: #474747; color: white; border-radius: 9px; padding: 12px;')
-        self._help.setText(action.toolTip())
+            self._help.setStyleSheet('background: palette(base); color: palette(text);'
+                                     'border: 1px solid palette(mid); border-radius: 6px; padding: 10px;')
+        self._help.setText(self.group.localize(action.toolTip()))
         self._help.adjustSize()
         row = self.actionGeometry(action)
         here = self.mapToGlobal(row.topRight()) + QtCore.QPoint(6, 0)
@@ -221,26 +273,74 @@ class RibbonCommandMenu(QtWidgets.QMenu):
         if action is None or action.property('toolKey') not in self._pin_actions or not action.isEnabled():
             return QtCore.QRect()
         row = self.actionGeometry(action)
-        width = max(26, self.fontMetrics().horizontalAdvance('…') + 10)
+        if self.isVisible():
+            row = row.intersected(self.contentsRect()).adjusted(0, 0, -4, 0)
+        if row.isEmpty():
+            return QtCore.QRect()
+        width = max(21, self.fontMetrics().horizontalAdvance('…') + 8)
         return QtCore.QRect(row.right() - width - 2, row.top() + 1, width, row.height() - 2)
+
+    def pin_rect(self, action):
+        rect = self.options_rect(action)
+        return rect.translated(-rect.width(), 0)
+
+    def shortcut_width(self):
+        widths = (self.fontMetrics().horizontalAdvance(a.property('shortcutLabel'))
+                  for _, a, _ in self._entries if a.property('shortcutLabel'))
+        return min(120, max(widths, default=0))
+
+    @staticmethod
+    def _paint_pin(painter, rect, color, pinned):
+        painter.save()
+        painter.translate(QtCore.QPointF(rect.center()))
+        if not pinned:
+            painter.rotate(35)
+        painter.setPen(QtGui.QPen(color, 1.4, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
+        painter.setBrush(color if pinned else QtCore.Qt.NoBrush)
+        painter.drawPolygon([QtCore.QPointF(x, y) for x, y in
+                             ((-3, -6), (3, -6), (2, -1), (5, 2), (-5, 2), (-2, -1))])
+        painter.drawLine(0, 2, 0, 7)
+        painter.restore()
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        rect = self.options_rect(self.activeAction())
-        if rect.isEmpty():
-            return
         painter = QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.Antialiasing)
         palette = self.palette()
-        hovered = rect.contains(self.mapFromGlobal(QtGui.QCursor.pos()))
-        if hovered or self._options.isVisible():
-            painter.setPen(palette.color(QtGui.QPalette.WindowText))
-            painter.setBrush(palette.color(QtGui.QPalette.Base))
-            painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 3, 3)
-        else:
-            role = QtGui.QPalette.WindowText if self.constraint_panel else QtGui.QPalette.HighlightedText
-            painter.setPen(palette.color(role))
-        painter.drawText(rect, QtCore.Qt.AlignCenter, '⋯')
+        cursor = self.mapFromGlobal(QtGui.QCursor.pos())
+        selected = self.activeAction()
+        for action in self.actions():
+            row = self.actionGeometry(action)
+            dots = self.options_rect(action)
+            if dots.isEmpty() or not row.intersects(event.rect()):
+                continue
+            active = action == selected
+            pin = dots.translated(-dots.width(), 0)
+            pinned = self._pin_actions[action.property('toolKey')].isChecked()
+            ink = palette.color(QtGui.QPalette.WindowText)
+            if shortcut := action.property('shortcutLabel'):
+                shortcut_ink = QtGui.QColor(ink)
+                if not active:
+                    shortcut_ink.setAlpha(190)
+                painter.setPen(shortcut_ink)
+                label = self.fontMetrics().elidedText(shortcut, QtCore.Qt.ElideMiddle, 120)
+                painter.drawText(row.adjusted(0, 0, pin.left() - row.right() - 6, 0),
+                                 QtCore.Qt.AlignVCenter | QtCore.Qt.AlignRight, label)
+            if active or (pinned and not self.constraint_panel):
+                color = palette.color(QtGui.QPalette.Highlight)
+                if palette.base().color().lightness() < 128:
+                    color = color.lighter(175)
+                self._paint_pin(painter, pin, ink if active else color, pinned)
+            if active:
+                painter.setPen(QtCore.Qt.NoPen)
+                painter.setBrush(ink)
+                for dx in (-5, 0, 5):
+                    painter.drawEllipse(QtCore.QPointF(dots.center()) + QtCore.QPointF(dx, 0), 1.5, 1.5)
+                hover = dots if self._options.isVisible() or dots.contains(cursor) else pin
+                if hover.contains(cursor) or self._options.isVisible():
+                    ink.setAlpha(50)
+                    painter.setBrush(ink)
+                    painter.drawRoundedRect(hover.adjusted(1, 1, -1, -1), 4, 4)
         painter.end()
 
     def _show_options(self, action):
@@ -249,6 +349,8 @@ class RibbonCommandMenu(QtWidgets.QMenu):
             return False
         key = action.property('toolKey')
         self._hide_constraint_help()
+        self._pin_here.setText(self.group.localize('Pin to Toolbar'))
+        self._edit_shortcut.setText(self.group.localize('Change Keyboard Shortcut…'))
         self._pin_here.setData(key)
         self._pin_here.setChecked(self._pin_actions[key].isChecked())
         binding = self.group.shortcut_for(action)
@@ -262,19 +364,27 @@ class RibbonCommandMenu(QtWidgets.QMenu):
         self.update()
 
     def mousePressEvent(self, event):
-        action = self.actionAt(event.position().toPoint())
-        if (event.button() == QtCore.Qt.LeftButton
-                and self.options_rect(action).contains(event.position().toPoint())):
+        point = event.position().toPoint()
+        action = self.actionAt(point)
+        pin = self.pin_rect(action).contains(point)
+        if (event.button() == QtCore.Qt.LeftButton and (pin or self.options_rect(action).contains(point))
+                or event.button() == QtCore.Qt.RightButton and not self.options_rect(action).isEmpty()):
             self.setActiveAction(action)
-            self._press = action
+            self._press = action, event.button(), pin and event.button() == QtCore.Qt.LeftButton
             event.accept()
         else:
             super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
-        if self._press is not None and event.button() == QtCore.Qt.LeftButton:
-            action, self._press = self._press, None
-            if self.options_rect(action).contains(event.position().toPoint()):
+        if self._press is not None and event.button() == self._press[1]:
+            action, button, pin = self._press
+            self._press = None
+            point = event.position().toPoint()
+            if pin and self.pin_rect(action).contains(point):
+                self._pin_actions[action.property('toolKey')].toggle()
+                self.update()
+            elif not pin and (self.options_rect(action).contains(point) or
+                              button == QtCore.Qt.RightButton and self.actionAt(point) == action):
                 self._show_options(action)
             event.accept()
         else:
@@ -289,6 +399,34 @@ class RibbonCommandMenu(QtWidgets.QMenu):
             super().keyPressEvent(event)
 
 
+class RibbonVariantMenu(RibbonCommandMenu):
+    """Keep shared actions alive across repeated right clicks and pin changes."""
+
+    def __init__(self, group):
+        super().__init__(group, parent=group.menu)
+        self.toggle = QtGui.QAction(self)
+        self.toggle.triggered.connect(lambda: group.pin_actions[self.key].toggle())
+        self.edit = QtGui.QAction(self)
+        self.edit.triggered.connect(lambda: group.open_shortcut_settings(self.binding))
+
+    def refresh_pin(self):
+        pinned = self.group.pin_actions[self.key].isChecked()
+        self.toggle.setText(self.group.localize('Unpin from toolbar' if pinned else 'Pin to Toolbar'))
+
+    def show_variants(self, key, rows, point):
+        if self.isVisible():
+            return
+        self.key = key
+        self.binding = self.group.shortcut_for(self.group.commands[key])
+        self.refresh_pin()
+        self.edit.setText(self.group.localize('Change Keyboard Shortcut…'))
+        actions = [*rows, self.toggle]
+        if self.binding:
+            actions.append(self.edit)
+        self._replace_rows(actions)
+        self.popup(point)
+
+
 class RibbonButton(QtWidgets.QToolButton):
     def __init__(self, tool_key, group):
         super().__init__(group)
@@ -296,8 +434,18 @@ class RibbonButton(QtWidgets.QToolButton):
         self.press_position = None
         self.moved = False
 
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.property('hasVariants') and self.toolButtonStyle() == QtCore.Qt.ToolButtonIconOnly:
+            painter = QtGui.QPainter(self)
+            painter.setPen(QtCore.Qt.NoPen)
+            painter.setBrush(self.palette().buttonText())
+            x, y = self.width() - 4, self.height() - 4
+            painter.drawPolygon([QtCore.QPoint(x - 5, y), QtCore.QPoint(x, y - 5), QtCore.QPoint(x, y)])
+            painter.end()
+
     def mousePressEvent(self, event):
-        if event.button() == QtCore.Qt.LeftButton:
+        if event.button() == QtCore.Qt.LeftButton and self.tool_key in self.parentWidget().buttons:
             self.press_position = event.position().toPoint()
             self.moved = False
         super().mousePressEvent(event)
@@ -318,6 +466,11 @@ class RibbonButton(QtWidgets.QToolButton):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if (event.button() == QtCore.Qt.RightButton and self.property('hasVariants')
+                and self.rect().contains(event.position().toPoint())):
+            self.customContextMenuRequested.emit(event.position().toPoint())
+            event.accept()
+            return
         if event.button() == QtCore.Qt.LeftButton:
             self.press_position = None
             if self.moved:
@@ -342,7 +495,7 @@ class RibbonButton(QtWidgets.QToolButton):
         if event.type() in (QtCore.QEvent.UngrabMouse, QtCore.QEvent.WindowDeactivate,
                             QtCore.QEvent.Hide, QtCore.QEvent.EnabledChange):
             group = self.parentWidget()
-            if group is not None and group.dragged_button is self:
+            if getattr(group, 'dragged_button', None) is self:
                 group.cancel_reorder()
         return super().event(event)
 
@@ -357,10 +510,12 @@ class RibbonGroup(QtWidgets.QFrame):
         self.settings = settings
         self.settings_key = settings_key
         self.buttons = {}
+        self.extra_buttons = {}
         self.visible_pin_limit = None
         self.pin_labels = False
         self.pin_icon_size = 32
         self.pin_actions = {}
+        self._button_popup = None
         self.dragged_button = None
         self.open_shortcut_settings = None
         self.find_shortcut_binding = None
@@ -380,9 +535,9 @@ class RibbonGroup(QtWidgets.QFrame):
         self.label.setMenu(self.menu)
         if self.constraint_panel:
             self.label.setObjectName('constraintRibbonCaption')
-            self.label.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
-            self.menu.aboutToShow.connect(lambda: self._caption_popup_state(True))
-            self.menu.aboutToHide.connect(lambda: self._caption_popup_state(False))
+        self.label.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.menu.aboutToShow.connect(lambda: self._caption_popup_state(True))
+        self.menu.aboutToHide.connect(lambda: self._caption_popup_state(False))
 
         self.row = QtWidgets.QHBoxLayout()
         self.row.setSpacing(2)
@@ -391,24 +546,44 @@ class RibbonGroup(QtWidgets.QFrame):
         layout.setSpacing(0)
         layout.addLayout(self.row)
         layout.addStretch(1)
-        if self.constraint_panel:
-            layout.addWidget(self.label)
-        else:
-            layout.addWidget(self.label, alignment=QtCore.Qt.AlignHCenter)
+        layout.addWidget(self.label)
+
+    def localize(self, text):
+        translated = self.translate(text)
+        if self.locale == 'Russian' and translated == text:
+            return RUSSIAN.get(text, text)
+        return translated
+
+    def family_title(self, title):
+        # Pattern is a CAD array here, not the texture pattern used by the shell.
+        if self.locale == 'Russian' and title in RUSSIAN:
+            return RUSSIAN[title]
+        return self.translate(title)
 
     def set_language(self, translate, locale):
         self.translate = translate
         self.locale = locale
+        self.menu.translate_families()
         title = translate(self.original_title)
         self.label.setProperty('groupTitle', title)
         self.label.setText(title.upper() + '  ▾')
         self.label.setAccessibleName(title)
         self.label.updateGeometry()
-        for key, button in self.buttons.items():
+        for action in self.commands.values():
+            # The shortcut registry uses the same canonical source as the
+            # shell. Keep ribbon-only translations stable when a popup opens.
+            original = action.property('shellOriginal') or action.text()
+            if original in RUSSIAN:
+                action.setProperty('shellOriginal', original)
+                action.setProperty('shellLiteralText', True)
+                action.setText(self.localize(original))
+        for key, button in (self.buttons | self.extra_buttons).items():
             self._button_text(button, self.commands[key])
             self._configure_button(button)
         for key, toggle in self.pin_actions.items():
-            toggle.setText(translate('Pin {command}').format(command=self.commands[key].text()))
+            title = self.commands[key].text()
+            toggle.setText(title)
+            toggle.setToolTip(translate('Pin {command}').format(command=title))
         self.refresh_controls()
         self.updateGeometry()
 
@@ -420,30 +595,47 @@ class RibbonGroup(QtWidgets.QFrame):
             action.setProperty('contextDisabledReason', reason)
             action.setToolTip(reason)
             action.setEnabled(not reason)
-            if (button := self.buttons.get(key)) is not None:
+            if (button := self.buttons.get(key) or self.extra_buttons.get(key)) is not None:
                 button.setEnabled(not reason)
                 self._button_text(button, action)
 
     def _button_text(self, button, command):
-        title = self.translate(SHORT_TITLES.get(button.tool_key, command.text()))
+        title = self.localize(SHORT_TITLES.get(button.tool_key, command.text()))
+        family = command.property('commandFamily')
+        if self.settings_key == 'toolbar/sketch/create' and family and self.families[family][0] is command:
+            title = self.family_title(family)
+        if self.pin_labels:
+            metrics = button.fontMetrics()
+            title = metrics.elidedText(title, QtCore.Qt.ElideRight, max(120, metrics.averageCharWidth() * 18))
         button.setText(title)
         button.setAccessibleName(command.text())
         if reason := command.property('contextDisabledReason'):
             button.setEnabled(False)
             button.setToolTip(reason)
             return
-        tip = self.translate(command.toolTip())
+        tip = self.localize(command.toolTip())
         suffix = self.translate('Drag to reorder')
-        button.setToolTip(f'{command.text()}\n{tip}' if self.constraint_panel else f'{tip}\n{suffix}')
+        description = list(dict.fromkeys(filter(None, (command.text(), tip))))
+        if family:
+            description.append(self.localize('Right-click for variants'))
+        if not self.constraint_panel and button.tool_key not in self.extra_buttons:
+            description.append(suffix)
+        button.setToolTip('\n'.join(description))
 
     def _caption_popup_state(self, opened):
+        self.label.setDown(opened)
         self.label.setProperty('popupOpen', opened)
         self.label.style().unpolish(self.label)
         self.label.style().polish(self.label)
         self.label.update()
 
     def ordered_buttons(self):
-        return [self.row.itemAt(index).widget() for index in range(self.row.count())]
+        # Only pinned tools can be reordered and persisted. Additional tools
+        # occupy the trailing slots and never change the user's pin order.
+        return [self.row.itemAt(index).widget() for index in range(len(self.buttons))]
+
+    def ribbon_buttons(self):
+        return [*self.ordered_buttons(), *self.extra_buttons.values()]
 
     def ribbon_widths(self):
         # Compute every prefix from the preferred sizes, not from the widgets
@@ -453,7 +645,7 @@ class RibbonGroup(QtWidgets.QFrame):
         caption = self.label.sizeHint().width()
         widths = [caption + extra]
         pins = 0
-        for index, button in enumerate(self.ordered_buttons()):
+        for index, button in enumerate(self.ribbon_buttons()):
             pins += max(button.minimumWidth(), button.sizeHint().width())
             if index:
                 pins += self.row.spacing()
@@ -465,37 +657,59 @@ class RibbonGroup(QtWidgets.QFrame):
         self.refresh_controls()
 
     def refresh_controls(self):
-        visible = set(self.ordered_buttons()[:self.visible_pin_limit])
-        active = None
+        limit = len(self.buttons) if self.visible_pin_limit is None else self.visible_pin_limit
+        visible = set(self.ribbon_buttons()[:limit])
+        # With no pins the whole panel opens its menu, including the space
+        # formerly occupied by the last unpinned button.
+        if self.layout().stretch(1) != int(bool(visible)):
+            self.layout().setStretch(1, int(bool(visible)))
+            self.label.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed
+                                     if visible else QtWidgets.QSizePolicy.Expanding)
+        # A variant can be active even though its family has just one button.
+        # Resolve all controls before painting, so an unchecked sibling cannot
+        # clear the highlight during a reflow.
+        representatives = {}
+        buttons = self.buttons | self.extra_buttons
+        for key, button in buttons.items():
+            show = button in visible
+            if not show and button.hasFocus():
+                self.label.setFocus()
+            if button.isHidden() == show:
+                button.setVisible(show)
+            if show and (family := self.commands[key].property('commandFamily')):
+                representatives.setdefault(family, button)
+        checked = {}
         for key, action in self.commands.items():
-            button = self.buttons.get(key)
-            if button is not None:
-                show = button in visible
-                if not show and button.hasFocus():
-                    self.label.setFocus()
-                if button.isHidden() == show:
-                    button.setVisible(show)
-                if bool(button.property('currentTool')) != (show and action.isChecked()):
-                    highlight_ribbon_control(button, action if show and action.isChecked() else None)
+            button = buttons.get(key) or representatives.get(action.property('commandFamily'))
             control = button if button in visible else self.label
             if action.property('ribbonControl') is not control:
                 action.setProperty('ribbonControl', control)
-            if control is self.label and action.isChecked():
-                active = action
+            if action.isChecked():
+                checked[control] = action
+        for button in buttons.values():
+            if bool(button.property('currentTool')) != (button in checked):
+                highlight_ribbon_control(button, checked.get(button))
+        active = checked.get(self.label)
         current = active.text() if active is not None else self.label.property('groupTitle')
         if self.label.toolTip() != current or bool(self.label.property('currentTool')) != (active is not None):
             highlight_ribbon_control(self.label, active)
 
-    def populate(self, defaults, *, moved_pins=()):
+    def populate(self, defaults, *, families=(), moved_pins=(), wide=()):
         self.commands = {action.property('toolKey'): action for action in self.menu.actions()}
+        self.families = command_families(self.commands, families)
         pinned = self._saved_pins(defaults, moved_pins)
+        self.button_variants = {}
+        if self.settings_key in ('toolbar/sketch/create', 'toolbar/sketch/modify'):
+            self.button_variants = sketch_button_variants(self.families)
+            pinned = distinct_buttons(pinned, self.button_variants)
+            wide = distinct_buttons([*pinned, *wide], self.button_variants)[len(pinned):]
         add_ribbon_menu_sections(self.menu, self.commands.values())
-        self.menu.addSeparator()
-        pin_menu = self.menu.addMenu('Pin commands')
-        pin_menu.menuAction().setProperty('toolbarCustomization', True)
+        pin_menu = self.menu.add_pin_menu()
         for key, command in self.commands.items():
             command.setProperty('ribbonControl', self.label)
-            toggle = pin_menu.addAction(f'Pin {command.text()}')
+            toggle = pin_menu.addAction(command.text())
+            toggle.setToolTip(f'Pin {command.text()}')
+            toggle.setProperty('pinKey', key)
             toggle.setProperty('toolbarCustomization', True)
             toggle.setCheckable(True)
             toggle.setChecked(key in pinned)
@@ -503,6 +717,10 @@ class RibbonGroup(QtWidgets.QFrame):
             toggle.toggled.connect(lambda checked, tool=key: self._pin_command(tool, checked))
         for key in pinned:
             self._add_button(key)
+        if wide and (self.settings is None or not self.settings.contains(self.settings_key)):
+            for key in wide:
+                if key not in self.buttons:
+                    self._add_button(key, extra=True)
         self.refresh_controls()
 
     def _read_pins(self, settings_key, allowed, defaults):
@@ -533,10 +751,21 @@ class RibbonGroup(QtWidgets.QFrame):
         return pinned
 
     def _pin_command(self, key, pinned):
+        self._clear_extras()
         if pinned:
-            self._add_button(key)
+            position = -1
+            for previous in self.button_variants.get(key, ()):
+                if previous in self.buttons:
+                    position = self.row.indexOf(self.buttons[previous])
+                    with QtCore.QSignalBlocker(self.pin_actions[previous]):
+                        self.pin_actions[previous].setChecked(False)
+                    self._remove_button(previous)
+                    break
+            self._add_button(key, position=position)
         else:
             self._remove_button(key)
+        if self._button_popup is not None and self._button_popup.isVisible():
+            self._button_popup.refresh_pin()
         self.refresh_controls()
         self._save_pins()
         self.updateGeometry()
@@ -547,12 +776,22 @@ class RibbonGroup(QtWidgets.QFrame):
                                    [button.tool_key for button in self.ordered_buttons()])
             self.settings.sync()
 
-    def _add_button(self, key):
+    def _clear_extras(self):
+        for button in self.extra_buttons.values():
+            self.row.removeWidget(button)
+            button.hide()
+            button.deleteLater()
+        self.extra_buttons.clear()
+
+    def _add_button(self, key, *, extra=False, position=-1):
         command = self.commands[key]
         button = RibbonButton(key, self)
+        target = self.extra_buttons if extra else self.buttons
+        target[key] = button
         button.setIcon(command.icon())
         button.clicked.connect(command.trigger)
         button.setProperty('ribbon', True)
+        button.setProperty('hasVariants', bool(command.property('commandFamily')))
         if self.constraint_panel:
             button.setProperty('constraintRibbon', True)
         self._button_text(button, command)
@@ -560,13 +799,13 @@ class RibbonGroup(QtWidgets.QFrame):
         button.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         button.customContextMenuRequested.connect(lambda position: self._button_menu(key, button, position))
 
-        self.row.addWidget(button)
-        self.buttons[key] = button
+        self.row.insertWidget(position, button)
 
     def configure_pins(self, labels, icon_size):
         self.pin_labels = bool(labels)
         self.pin_icon_size = icon_size
-        for button in self.buttons.values():
+        for button in self.ribbon_buttons():
+            self._button_text(button, self.commands[button.tool_key])
             self._configure_button(button)
         self.updateGeometry()
 
@@ -578,7 +817,8 @@ class RibbonGroup(QtWidgets.QFrame):
         button.setIconSize(QtCore.QSize(size, size))
         button.setToolButtonStyle(QtCore.Qt.ToolButtonTextUnderIcon if self.pin_labels else QtCore.Qt.ToolButtonIconOnly)
         button.setMinimumWidth(minimum_width)
-        button.setFixedHeight(max(38, size + (27 if self.pin_labels else 8)))
+        height = button.fontMetrics().height() + 11 if self.pin_labels else 8
+        button.setFixedHeight(max(38, size + height))
 
     def _remove_button(self, key):
         button = self.buttons.pop(key)
@@ -631,6 +871,7 @@ class RibbonGroup(QtWidgets.QFrame):
         index = self.row.indexOf(button)
         destination = slot - (slot > index)
         if destination != index:
+            self._clear_extras()
             self.row.removeWidget(button)
             self.row.insertWidget(destination, button)
             self.refresh_controls()
@@ -650,13 +891,23 @@ class RibbonGroup(QtWidgets.QFrame):
         return None
 
     def _button_menu(self, key, button, position):
+        command = self.commands[key]
+        rows = self.families.get(command.property('commandFamily'))
+        if rows:
+            # Deleting a transient QMenu can invalidate the selected QAction
+            # wrapper in PySide. A pin change can also remove the button.
+            if self._button_popup is None:
+                self._button_popup = RibbonVariantMenu(self)
+            self._button_popup.show_variants(key, rows, button.mapToGlobal(position))
+            return
         menu = QtWidgets.QMenu(button)
-        unpin = menu.addAction(self.translate('Unpin from toolbar'))
-        binding = self.shortcut_for(self.commands[key])
-        edit = menu.addAction(self.translate('Change Keyboard Shortcut…')) if binding else None
+        pinned = key in self.buttons
+        toggle = menu.addAction(self.localize('Unpin from toolbar' if pinned else 'Pin to Toolbar'))
+        binding = self.shortcut_for(command)
+        edit = menu.addAction(self.localize('Change Keyboard Shortcut…')) if binding else None
         selected = menu.exec(button.mapToGlobal(position))
         menu.deleteLater()
-        if selected is unpin:
-            self.pin_actions[key].setChecked(False)
+        if selected is toggle:
+            self.pin_actions[key].setChecked(not pinned)
         elif edit is not None and selected is edit:
             self.open_shortcut_settings(binding)

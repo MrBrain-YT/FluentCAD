@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from UI.model.curve_spans import CURVE_TYPES
 from UI.model.feature_graph import FeatureGraph, feature_dependencies
 from UI.model.parametric_sketch import circle_radius_name, ellipse_radius_name, ELLIPSE_AXES
 from UI.model.sketch_modify import _shift_references
@@ -11,6 +12,7 @@ from UI.model.sketch_modify import _shift_references
 ELLIPSE_INDEX_REFERENCES = {
     'tangent_arc_ellipse', 'curvature_arc_ellipse', 'tangent_spline_ellipse', 'curvature_spline_ellipse',
 }
+SPLINE_TYPES = CURVE_TYPES - {'ellipse'}
 
 
 @dataclass(frozen=True)
@@ -32,12 +34,16 @@ def native_delete_supported(entity):
     if kind == 'circle':
         return isinstance(entity.get('center'), str)
     refs = entity.get('points')
+    if kind in SPLINE_TYPES:
+        return (isinstance(refs, list) and len(refs) >= 3 and all(isinstance(ref, str) for ref in refs))
     return (kind in ('line', 'arc') and isinstance(refs, list)
             and len(refs) == (2 if kind == 'line' else 3)
             and all(isinstance(ref, str) for ref in refs) and len(set(refs)) == len(refs))
 
 
 def _curve_key(kind, names):
+    if kind in SPLINE_TYPES:
+        return (kind, *names)
     # The first two arc values are its endpoints; the last is its through point.
     return (kind, *sorted(names[:2]), *names[2:])
 
@@ -50,10 +56,13 @@ def _depends_on_curve(ref, *, point_names, entity_index, kind, missing_curve, to
     if len(ref) >= 2 and isinstance(ref[0], str) and ref[0].startswith('@') and type(ref[1]) is int:
         if ref[1] == entity_index:
             return True
-    if (not top and missing_curve is not None and len(ref) in (2, 3)
-            and all(isinstance(item, str) for item in ref)
-            and _curve_key(kind, ref) == missing_curve):
-        return True
+    if not top and missing_curve is not None and all(isinstance(item, str) for item in ref):
+        # A fit or Bézier reference can survive deletion of every private
+        # point when all of the spline's nodes are shared with other curves.
+        if kind == 'fit_spline' and ref == ['@fit', *missing_curve[1:]]:
+            return True
+        if kind in ('line', 'arc', 'spline') and _curve_key(kind, ref) == missing_curve:
+            return True
     return any(_depends_on_curve(item, point_names=point_names, entity_index=entity_index,
                                  kind=kind, missing_curve=missing_curve, top=False) for item in ref)
 
@@ -80,12 +89,12 @@ def plan_curve_deletion(graph, sketch_id, entity_index):
     params = feature.parameters
     entities = params.get('entities', ())
     if type(entity_index) is not int or not 0 <= entity_index < len(entities):
-        raise ValueError('Select a native straight segment, arc, circle, or Blend.')
+        raise ValueError('Select a native straight segment, arc, circle, spline, or Blend.')
     entity = entities[entity_index]
     kind = entity['type']
     names = _native_points(entity)
     if not native_delete_supported(entity):
-        raise ValueError('Delete supports named straight segments, circular arcs, circles, and Blends; split polylines first.')
+        raise ValueError('Delete supports named straight segments, circular arcs, circles, splines, and Blends. Split polylines first.')
     others = [item for i, item in enumerate(entities) if i != entity_index]
     for other in others:
         if other.get('curve') == entity_index or entity_index in other.get('curves', ()):
@@ -151,4 +160,6 @@ def plan_curve_deletion(graph, sketch_id, entity_index):
         raise ValueError('Deleting this curve would move the remaining sketch geometry.')
     if any(item.id != sketch_id and sketch_id in feature_dependencies(item) for item in features):
         _check_dependent_profiles(source, after)
-    return CurveDeletion(candidate, 'Blend' if kind in ('line_blend', 'curve_blend') else kind, tuple(removed))
+    labels = {'line_blend': 'Blend', 'curve_blend': 'Blend', 'fit_spline': 'fit point spline',
+              'nurbs': 'NURBS', 'periodic_nurbs': 'periodic NURBS'}
+    return CurveDeletion(candidate, labels.get(kind, kind), tuple(removed))

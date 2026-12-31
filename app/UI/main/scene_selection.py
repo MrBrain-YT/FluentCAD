@@ -113,6 +113,8 @@ class SceneSelectionGesture(QtCore.QObject):
     def cancel(self, *, render=True):
         self.hold_timer.stop()
         active = self.press is not None
+        if getattr(self.manager, 'history_drag_name', None) is not None:
+            active = self.manager.cancel_history_drag(render=render) or active
         if self.component_drag is not None:
             self.component_drag.cancel(render=render)
             self.component_drag = None
@@ -138,6 +140,13 @@ class SceneSelectionGesture(QtCore.QObject):
                 or getattr(self.manager, 'sketch_editing', False)
                 or getattr(self.manager, 'viewport_navigation_mode', None)):
             return
+        # A long press over a movable component still belongs to dragging.
+        # No actors are replaced until the drag threshold is crossed.
+        if self.begin_component_drag is not None and self.shape != 'paint':
+            start = self._display_point(self.press.position().toPoint())
+            self.component_drag = self.begin_component_drag(start, False)
+            if self.component_drag is not None:
+                return
         if self.select_other(self.press.position().toPoint()):
             self.cancel()
 
@@ -245,7 +254,7 @@ class SceneSelectionGesture(QtCore.QObject):
                 self.hold_timer.stop()
                 self.manager.clear_scene_hover()
                 self.dragging = True
-                if (self.begin_component_drag is not None and self.shape != 'paint'
+                if (self.component_drag is None and self.begin_component_drag is not None and self.shape != 'paint'
                         and not getattr(self.manager, 'sketch_editing', False)
                         and self.press.modifiers() in (QtCore.Qt.NoModifier, QtCore.Qt.AltModifier)):
                     self.component_drag = self.begin_component_drag(self._display_point(start),

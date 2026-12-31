@@ -5,6 +5,7 @@ import zipfile
 from pathlib import Path
 import sys
 import tempfile
+from time import monotonic, sleep
 import unittest
 from unittest.mock import Mock, patch
 
@@ -182,6 +183,116 @@ class ProjectDataPanelTest(unittest.TestCase):
         hidden.data_panel_toggle.click()
         self.app.processEvents()
         self.assertEqual(hidden.data_panel.width(), expected)
+
+    def test_russian_controls_wrap_without_horizontal_scroll_or_lost_commands(self):
+        from UI.main.shell_language import ShellLanguage
+        ui = self.owner
+        ui.shell_language = ShellLanguage(ui)
+        self.addCleanup(self.app.removeEventFilter, ui.shell_language)
+        ui.shell_language.configure('Russian', True)
+        ui.data_panel_toggle.click()
+        panel = ui.data_panel
+        panel.preferred_width = panel.MIN_WIDTH
+        panel.apply_width()
+        panel.refresh()
+        for _ in range(4):
+            self.app.processEvents()
+        self.assertLess(panel.search_field.geometry().bottom(), panel.pinned_only.geometry().top())
+        scroll = panel.findChild(QtWidgets.QScrollArea, 'projectDataScroll')
+        self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
+        panel.workspace.setCurrentIndex(panel.workspace.findData('offline'))
+        for _ in range(4):
+            self.app.processEvents()
+        self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
+        self.assertIn('сервиса версий', panel.reference_checkout.text())
+        self.assertGreater(panel.reference_checkout.height(), panel.reference_checkout.fontMetrics().height())
+
+    def test_fusion_team_is_a_persistent_sidebar_source_and_respects_offline_mode(self):
+        from UI.main.shell_language import ShellLanguage
+        from UI.model import fusion_oauth, fusion_vault
+        from UI.model.fusion_team import Entry, Project
+
+        owner, panel = self.owner, self.owner.data_panel
+        owner.shell_language = ShellLanguage(owner)
+        self.addCleanup(self.app.removeEventFilter, owner.shell_language)
+        owner.shell_language.configure('Russian', True)
+        team = Mock()
+        team.hubs.return_value = (Entry('h', 'Team', 'hubs'),)
+        team.projects.return_value = (Entry('p', 'Demo', 'projects'),)
+        team.project.return_value = Project('p', 'Demo', 'root', '')
+        team.contents.return_value = (Entry('folder', 'Subfolder' * 25, 'folders'),
+                                      Entry('d', 'Housing' * 30, 'designs'))
+        token = fusion_oauth.Tokens('mock-access', 'refresh', 3600)
+
+        def settle():
+            end = monotonic() + 8
+            while panel.fusion_page.job and monotonic() < end:
+                self.app.processEvents()
+                sleep(.01)
+            for _ in range(6):
+                self.app.processEvents()
+            self.assertIsNone(panel.fusion_page.job)
+
+        with patch.object(fusion_vault, 'load', return_value='refresh') as load, \
+                patch.object(fusion_oauth, 'refresh', return_value=token) as refresh, \
+                patch('UI.main.fusion_team_dialog.FusionTeam', return_value=team):
+            owner.data_panel_toggle.click()
+            panel.search.setText('local query')
+            self.assertIsNone(panel.fusion_page)
+            load.assert_not_called()
+            panel.fusion_team_button.click()
+            settle()
+            page = panel.fusion_page
+            self.assertIsNone(self.app.activeModalWidget())
+            self.assertIs(page.window(), owner.window)
+            self.assertTrue(panel.isAncestorOf(page))
+            self.assertTrue(page.isVisible())
+            self.assertFalse(panel.search.isVisible())
+            self.assertFalse(panel.actions.isVisible())
+            self.assertEqual(page.hubs.currentText(), 'Team')
+            self.assertEqual(page.hubs.accessibleName(), 'Команда')
+            page.enter(page.files.item(0))
+            settle()
+            page.files.setCurrentRow(1)
+            page.details.click()
+            for width in (panel.MIN_WIDTH, panel.DEFAULT_WIDTH, 324, panel.MAX_WIDTH):
+                panel.preferred_width = width
+                panel.apply_width()
+                settle()
+                self.assertEqual(panel.scroll.horizontalScrollBar().maximum(), 0)
+                self.assertEqual(page.files.horizontalScrollBar().maximum(), 0)
+                self.assertTrue(page.archive.isVisible())
+                self.assertTrue(page.info.isVisible())
+            owner.shell_language.configure('English', True)
+            self.assertEqual(page.hubs.accessibleName(), 'Team')
+            self.assertEqual(page.search.placeholderText(), 'Search this folder')
+            self.assertEqual(page.logout.text(), 'Sign out')
+            page.search.setText('housing')
+            panel.fusion_team_button.click()
+            self.assertTrue(panel.search.isVisible())
+            self.assertEqual(panel.search.text(), 'local query')
+            self.assertFalse(page.isVisible())
+            panel.workspace.setCurrentIndex(panel.workspace.findData('fusion'))
+            owner.data_panel_toggle.click()
+            owner.data_panel_toggle.click()
+            panel.refresh()
+            settle()
+            self.assertIs(panel.fusion_page, page)
+            self.assertEqual(page.stack[-1][0], 'folder')
+            self.assertEqual(page.search.text(), 'housing')
+            self.assertEqual(team.contents.call_count, 2)
+            refresh.assert_called_once()
+            self.assertTrue(panel.set_project_offline(True))
+            self.assertFalse(page.isVisible())
+            self.assertFalse(page.session.can_resume)
+            self.assertFalse(panel.fusion_team_button.isEnabled())
+            panel.refresh()
+            refresh.assert_called_once()
+            self.assertTrue(panel.set_project_offline(False))
+            settle()
+            self.assertTrue(page.isVisible())
+            self.assertEqual(refresh.call_count, 2)
+            self.assertEqual(page.location.text(), 'Demo')
 
     def test_edge_resizes_both_ways_and_clamps_without_changing_visibility(self):
         self.owner.data_panel_toggle.click()
@@ -1227,7 +1338,7 @@ class ProjectDataPanelTest(unittest.TestCase):
     def test_fixed_workspace_copies_bundle_only_once_and_lists_user_projects(self):
         panel, asset = self.example_panel()
         self.assertEqual({panel.workspace.itemData(i) for i in range(panel.workspace.count())},
-                         {'local', 'example', 'shared', 'folder', 'offline'})
+                         {'local', 'example', 'shared', 'folder', 'offline', 'fusion'})
         copied = panel.examples.directory / asset.name
         self.assertEqual(copied.read_bytes(), asset.read_bytes())
         self.assertEqual(panel.projects.item(0).data(QtCore.Qt.UserRole), str(copied))

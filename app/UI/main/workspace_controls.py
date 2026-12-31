@@ -175,10 +175,21 @@ class ViewportNavigation(QtWidgets.QFrame):
             self.overflow.style().unpolish(self.overflow)
             self.overflow.style().polish(self.overflow)
 
+    def set_sketch_mode(self, editing):
+        if editing != getattr(self, '_sketch_mode', False):
+            self._sketch_mode = editing
+            self._collapsed = None
+            self.reposition()
+
     def reposition(self):
         viewport = self.parentWidget()
         layout = self.layout()
-        controls = list(self.controls.values())
+        controls = []
+        for key, control in self.controls.items():
+            if key == 'grid' and getattr(self, '_sketch_mode', False):
+                control.button.hide()
+            else:
+                controls.append(control)
         spacing = layout.spacing()
         margin = 4
         padding = layout.contentsMargins().left() + layout.contentsMargins().right()

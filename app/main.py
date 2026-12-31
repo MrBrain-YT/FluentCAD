@@ -16,6 +16,16 @@ def smoke_test():
         raise RuntimeError('Bundled splash image is missing')
     if render_app_icon(32).pixelColor(16, 16).alpha() == 0:
         raise RuntimeError('Bundled FluentCAD icon did not render')
+    from PySide6.QtSvg import QSvgRenderer
+    controls = Path(content.__file__).resolve().parent.parent / 'images' / 'controls'
+    for symbol in ('up', 'down'):
+        if not QSvgRenderer(str(controls / (symbol + '.svg'))).isValid():
+            raise RuntimeError(f'Bundled {symbol} indicator is missing or invalid')
+    from PySide6.QtGui import QImage
+    for symbol in ('sketch', 'extrude', 'fillet', 'spline', 'form_edit', 'ui_app_home'):
+        image = QImage(str(controls.parent / 'tools' / (symbol + '.png')))
+        if image.isNull() or not image.hasAlphaChannel():
+            raise RuntimeError(f'Bundled tool image is missing or invalid: {symbol}')
     for key in ('orca', 'bambu', 'anycubic'):
         if render_slicer_mark(key, 32).isNull():
             raise RuntimeError(f'Bundled slicer artwork did not render: {key}')
@@ -84,7 +94,10 @@ def export_snapshot(source, destination):
 
 
 if __name__ == '__main__':
-    if sys.argv[1:] == ['--smoke-test']:
+    if len(sys.argv) == 3 and sys.argv[1] == '--heal-body':
+        from UI.model.heal_worker import run_worker
+        raise SystemExit(run_worker(sys.argv[2]))
+    elif sys.argv[1:] == ['--smoke-test']:
         smoke_test()
     elif sys.argv[1:2] == ['--export-history']:
         if len(sys.argv) != 4:

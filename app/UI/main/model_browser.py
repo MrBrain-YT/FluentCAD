@@ -8,6 +8,9 @@ from html import escape
 from PySide6 import QtCore, QtGui, QtWidgets
 from build123d import GeomType
 from UI.main.body_coloring import BodyTopology, configure_body_coloring, set_body_coloring_enabled
+from UI.main.browser_ui_menu import organize_menu, section, style_menu, surface_section
+from UI.main.browser_ui_rows import VisibilityDelegate, draw_branches
+from UI.main.browser_ui_text import browser_translator
 from UI.main.finish_rendering import build_finish_layer, face_finish_keys, set_finish_texture
 from UI.main.planar_pattern_layer import build_planar_pattern_layer
 from UI.main.icons import chrome_icon, tool_icon
@@ -103,13 +106,16 @@ class ModelBrowserPanel(QtWidgets.QFrame):
         self.title = QtWidgets.QToolButton(self)
         self.title.setObjectName('modelBrowserTitle')
         self.title.setText('Browser')
+        title_font = self.title.font()
+        title_font.setWeight(QtGui.QFont.DemiBold)
+        self.title.setFont(title_font)
         self.title.setCheckable(True)
         self.title.setChecked(True)
         self.title.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
         self.title.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
         self.title.setAccessibleName('Expand or collapse project browser')
         self.title.setIconSize(QtCore.QSize(12, 12))
-        header = QtWidgets.QFrame(self)
+        header = self.header = QtWidgets.QFrame(self)
         header.setObjectName('modelBrowserHeader')
         header_layout = QtWidgets.QHBoxLayout(header)
         header_layout.setContentsMargins(0, 0, 2, 0)
@@ -125,24 +131,36 @@ class ModelBrowserPanel(QtWidgets.QFrame):
         self.search = QtWidgets.QLineEdit()
         self.search.setPlaceholderText('Find in project')
         self.search.setAccessibleName('Filter project tree')
-        self.search.setClearButtonEnabled(True)
+        self.clear_search = self.search.addAction(chrome_icon('close_panel', self.palette()),
+                                                  QtWidgets.QLineEdit.TrailingPosition)
+        self.clear_search.setToolTip('Clear search')
+        self.clear_search.setVisible(False)
+        self.clear_search.triggered.connect(self.search.clear)
+        self.search.textChanged.connect(lambda value: self.clear_search.setVisible(bool(value)))
         self.search.hide()
         self.search.installEventFilter(self)
         layout.addWidget(self.search)
         self.tree = ModelBrowser(self)
         layout.addWidget(self.tree)
+        self.empty_result = QtWidgets.QLabel('No matches', self)
+        self.empty_result.setAlignment(QtCore.Qt.AlignCenter)
+        self.empty_result.setMargin(6)
+        self.empty_result.hide()
+        layout.addWidget(self.empty_result)
         self.search.textChanged.connect(self.tree.filter_objects)
         self.search_toggle.toggled.connect(self._toggle_search)
         self.find_shortcut = QtGui.QShortcut(QtGui.QKeySequence.Find, self)
         self.find_shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
         self.find_shortcut.activated.connect(self.open_search)
         menu = QtWidgets.QMenu(self.tree_menu_button)
-        menu.addAction('Find in Browser…', self.open_search)
+        self.find_action = menu.addAction('Find in Browser…', self.open_search)
         menu.addSeparator()
-        menu.addAction('Expand All', lambda: self._set_all_expanded(True))
-        menu.addAction('Collapse All', lambda: self._set_all_expanded(False))
+        self.expand_action = menu.addAction('Expand All', lambda: self._set_all_expanded(True))
+        self.collapse_action = menu.addAction('Collapse All', lambda: self._set_all_expanded(False))
+        style_menu(menu)
         self.tree_menu_button.setMenu(menu)
         self.title.toggled.connect(self._toggle_tree)
+        self.tree.language_changed.connect(self._sync_labels)
         self._sync_title_icon()
         self.tree.itemExpanded.connect(self.reposition)
         self.tree.itemCollapsed.connect(self.reposition)
@@ -155,6 +173,22 @@ class ModelBrowserPanel(QtWidgets.QFrame):
         self.resize_grip.installEventFilter(self)
         self.reposition()
 
+    def _sync_labels(self):
+        text = self.tree._translate
+        self.title.setText(text('Browser'))
+        self.title.setAccessibleName(text('Expand or collapse project browser'))
+        self.search.setPlaceholderText(text('Find in project'))
+        self.search.setAccessibleName(text('Filter project tree'))
+        self.clear_search.setToolTip(text('Clear search'))
+        self.empty_result.setText(text('No matches'))
+        self.resize_grip.setToolTip(text('Drag to resize the project browser'))
+        for control, label in ((self.search_toggle, 'Find in Browser'), (self.tree_menu_button, 'Browser options')):
+            control.setToolTip(text(label))
+            control.setAccessibleName(text(label))
+        self.find_action.setText(text('Find in Browser…'))
+        self.expand_action.setText(text('Expand All'))
+        self.collapse_action.setText(text('Collapse All'))
+
     def _header_button(self, name, glyph):
         button = QtWidgets.QToolButton(self)
         button.setObjectName('modelBrowserHeaderButton')
@@ -166,8 +200,10 @@ class ModelBrowserPanel(QtWidgets.QFrame):
         return button
 
     def open_search(self):
+        self.title.setChecked(True)
         self.search_toggle.setChecked(True)
         self.search.setFocus()
+        self.search.selectAll()
 
     def _toggle_search(self, enabled):
         if enabled:
@@ -186,22 +222,16 @@ class ModelBrowserPanel(QtWidgets.QFrame):
         self.title.setChecked(True)
         self.search_toggle.setChecked(False)
         with QtCore.QSignalBlocker(self.tree):
-            for group in self.tree.groups.values():
-                if not group.isHidden():
-                    group.setExpanded(expanded)
-            for branch in (self.tree.joint_group, self.tree.motion_link_group, self.tree.tangent_group):
-                if not branch.isHidden():
-                    branch.setExpanded(expanded)
-            for row in self.tree.component_rows():
-                if not row.isHidden() and row.childCount():
-                    row.setExpanded(expanded)
-                    if (folder := self.tree._component_body_folder(row)) is not None:
-                        folder.setExpanded(expanded)
+            if expanded:
+                self.tree.expandAll()
+            else:
+                self.tree.collapseAll()
             self.tree.document.setExpanded(True)
         self.reposition()
 
     def reveal_object(self, key):
-        item = self.tree.object_rows.get(tuple(key))
+        key = tuple(key)
+        item = self.tree.item_for_object_key(key) if len(key) == 2 else None
         if item is None:
             return False
         self.title.setChecked(True)
@@ -241,6 +271,10 @@ class ModelBrowserPanel(QtWidgets.QFrame):
         super().changeEvent(event)
         if event.type() == QtCore.QEvent.PaletteChange and hasattr(self, 'title'):
             self._sync_title_icon()
+            if hasattr(self, 'clear_search'):
+                self.clear_search.setIcon(chrome_icon('close_panel', self.palette()))
+        if event.type() in (QtCore.QEvent.FontChange, QtCore.QEvent.StyleChange) and hasattr(self, 'resize_grip'):
+            QtCore.QTimer.singleShot(0, self, self.reposition)
 
     def _toggle_tree(self, expanded):
         self._sync_title_icon()
@@ -277,14 +311,28 @@ class ModelBrowserPanel(QtWidgets.QFrame):
         parent = self.parentWidget()
         margin = 10
         available_width = max(1, parent.width() - 2 * margin)
-        width = min(self.user_width if self.title.isChecked() else 152, max(1, min(available_width, parent.width() * 2 // 5)))
-        height = self.title.sizeHint().height() + 2
+        preferred = self.user_width if self.title.isChecked() else max(152, self.header.sizeHint().width() + 4)
+        width = min(preferred, max(1, min(available_width, parent.width() * 2 // 5)))
+        height = self.header.sizeHint().height() + 2
+        max_height = max(1, parent.height() - 2 * margin)
+        empty = self.title.isChecked() and bool(self.tree.query.strip()) and all(
+            group.isHidden() for group in self.tree.groups.values())
+        self.empty_result.setVisible(empty)
         if self.title.isChecked():
+            indent = max(10, min(14, width // 19))
+            if self.tree.indentation() != indent:
+                self.tree.setIndentation(indent)
             self.tree.doItemsLayout()
-            height += self.tree.visible_rows_height()
+            height += self.tree.visible_rows_height(limit=max_height)
+            if empty:
+                height += self.empty_result.sizeHint().height()
             if self.search_toggle.isChecked():
                 height += self.search.sizeHint().height()
-        max_height = max(1, parent.height() - 2 * margin)
+            # With per-item scrolling the last visible row should fit in full.
+            if height > max_height:
+                row_height = self.tree.visualItemRect(self.tree.document).height()
+                if 0 < row_height < max_height:
+                    height = max_height - (max_height - height) % row_height
         self.setGeometry(margin, margin, width, min(height, max_height))
         if hasattr(self, 'resize_grip'):
             self.resize_grip.setGeometry(max(0, width - 5), 6, 5, max(1, self.height() - 12))
@@ -293,94 +341,8 @@ class ModelBrowserPanel(QtWidgets.QFrame):
         self.raise_()
 
 
-class VisibilityDelegate(QtWidgets.QStyledItemDelegate):
-    @staticmethod
-    def eye_rect(option):
-        return option.widget.style().subElementRect(QtWidgets.QStyle.SE_ItemViewItemCheckIndicator,
-                                                    option, option.widget)
-
-    def paint(self, painter, option, index):
-        if index.data(ModelBrowser.SKETCH_ANNOTATION_ROLE) is not None:
-            state = QtWidgets.QStyle
-            if option.state & (state.State_Selected | state.State_MouseOver):
-                item = QtWidgets.QStyleOptionViewItem(option)
-                light = item.palette.color(QtGui.QPalette.Window).lightness() > 130
-                selected = bool(option.state & state.State_Selected)
-                fill = ('#d4d4d4' if selected else '#e7e7e7') if light else ('#43515f' if selected else '#354454')
-                painter.fillRect(option.rect, QtGui.QColor(fill))
-                item.state &= ~(state.State_Selected | state.State_MouseOver)
-                super().paint(painter, item, index)
-            else:
-                super().paint(painter, option, index)
-            return
-        super().paint(painter, option, index)
-        tree = self.parent()
-        if tree.revealed_index == index:
-            painter.save()
-            color = option.palette.color(QtGui.QPalette.HighlightedText if
-                                         option.state & QtWidgets.QStyle.State_Selected else QtGui.QPalette.Link)
-            painter.setPen(QtGui.QPen(color, 1, QtCore.Qt.DashLine))
-            painter.drawRect(option.rect.adjusted(1, 1, -2, -2))
-            painter.restore()
-        color_value = index.data(ModelBrowser.COMPONENT_SWATCH_ROLE) or index.data(ModelBrowser.APPEARANCE_ROLE)
-        if color_value:
-            item = QtWidgets.QStyleOptionViewItem(option)
-            self.initStyleOption(item, index)
-            decoration = item.widget.style().subElementRect(QtWidgets.QStyle.SE_ItemViewItemDecoration, item, item.widget)
-            if decoration.isValid():
-                painter.save()
-                painter.setRenderHint(QtGui.QPainter.Antialiasing)
-                painter.setPen(QtGui.QPen(item.palette.color(QtGui.QPalette.Mid), .7))
-                painter.setBrush(QtGui.QColor(color_value))
-                painter.drawRoundedRect(QtCore.QRectF(decoration.right() - 6, decoration.bottom() - 6, 8, 8), 2., 2.)
-                painter.restore()
-        state = index.data(QtCore.Qt.CheckStateRole)
-        if state is None:
-            return
-        item = QtWidgets.QStyleOptionViewItem(option)
-        self.initStyleOption(item, index)
-        indicator = self.eye_rect(item)
-        if not indicator.isValid():
-            return
-        center = QtCore.QPoint(indicator.center().x(), option.rect.center().y())
-        shown = state != QtCore.Qt.Unchecked.value
-        mixed = state == QtCore.Qt.PartiallyChecked.value
-        role = QtGui.QPalette.HighlightedText if item.state & QtWidgets.QStyle.State_Selected else (
-            QtGui.QPalette.Text if shown else QtGui.QPalette.PlaceholderText)
-        color = item.palette.color(role)
-        enabled = tree.visibility_editable()
-        hovered = enabled and tree.hover_eye_index == index
-        if not enabled:
-            color.setAlpha(110)
-        painter.save()
-        painter.setRenderHint(QtGui.QPainter.Antialiasing)
-        painter.translate(center)
-        if hovered:
-            painter.setPen(QtCore.Qt.NoPen)
-            painter.setBrush(item.palette.color(QtGui.QPalette.Midlight))
-            painter.drawRoundedRect(QtCore.QRectF(-9, -9, 18, 18), 2, 2)
-            painter.setBrush(QtCore.Qt.NoBrush)
-            color = item.palette.color(QtGui.QPalette.Text)
-        pen = QtGui.QPen(color)
-        pen.setWidthF(1.2)
-        pen.setCapStyle(QtCore.Qt.RoundCap)
-        painter.setPen(pen)
-        painter.setBrush(QtCore.Qt.NoBrush)
-        outline = QtGui.QPainterPath(QtCore.QPointF(-6, 0))
-        outline.quadTo(0, -7, 6, 0)
-        outline.quadTo(0, 7, -6, 0)
-        painter.drawPath(outline)
-        if mixed:
-            painter.drawLine(QtCore.QPointF(-2, 0), QtCore.QPointF(2, 0))
-        elif shown:
-            painter.setBrush(color)
-            painter.drawEllipse(QtCore.QPointF(0, 0), 1.6, 1.6)
-        else:
-            painter.drawLine(QtCore.QPointF(-5, 5), QtCore.QPointF(5, -5))
-        painter.restore()
-
-
 class ModelBrowser(QtWidgets.QTreeWidget):
+    language_changed = QtCore.Signal()
     scene_selection_changed = QtCore.Signal()
     tree_changed = QtCore.Signal()
     command_requested = QtCore.Signal(str)
@@ -407,6 +369,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     BODY_DROP_ROLE = QtCore.Qt.UserRole + 34
     COMPONENT_SKETCH_FOLDER = QtCore.Qt.UserRole + 35
     COMPONENT_DATUM_FOLDER = QtCore.Qt.UserRole + 36
+    GENERATED_LABEL_ROLE = QtCore.Qt.UserRole + 37
+    COMPONENT_DETAILS_ROLE = QtCore.Qt.UserRole + 38
+    JOINT_HINT_ROLE = QtCore.Qt.UserRole + 39
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -417,8 +382,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
         self.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self.setUniformRowHeights(True)
-        self.setIndentation(17)
-        self.setIconSize(QtCore.QSize(15, 15))
+        self.setIndentation(14)
+        self.setIconSize(QtCore.QSize(17, 17))
         self.setMouseTracking(True)
         self.revealed_index = QtCore.QPersistentModelIndex()
         self.hover_eye_index = QtCore.QPersistentModelIndex()
@@ -437,11 +402,12 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.groups = {name: self._add_item(self.document, name, icon) for name, icon in self.GROUPS}
         self.design_type_row = self._add_item(self.groups['Document Settings'], 'Hybrid Design', 'document')
         self.design_type_row.setFlags(self.design_type_row.flags() & ~QtCore.Qt.ItemIsSelectable)
+        self._builtin_commands = {}
         for name, command, icon in (('Toggle projection', 'projection', 'projection'),
                                     ('Named parameters…', 'parameters', 'view_options')):
-            self._add_command('Document Settings', name, command, icon)
+            self._builtin_commands[name] = self._add_command('Document Settings', name, command, icon)
         for name in ('Isometric', 'Top', 'Bottom', 'Front', 'Back', 'Right', 'Left'):
-            self._add_command('Named Views', name, name.lower(), 'view_menu')
+            self._builtin_commands[name] = self._add_command('Named Views', name, name.lower(), 'view_menu')
         self.groups['Selection Sets'].setHidden(True)
         self.groups['Mesh Bodies'].setHidden(True)
         self._mesh_groups = MeshBrowserGroups(self)
@@ -518,19 +484,22 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self._appearance_display_enabled = True
         self._rendered_body_colors = {}
         self._rendered_body_opacities = {}
+        self._sync_design_type_row()
+        self.filter_objects('')
         self.itemChanged.connect(self._visibility_changed)
         self.itemSelectionChanged.connect(self._select_in_scene)
         self.itemDoubleClicked.connect(self._run_command)
         self.customContextMenuRequested.connect(self._show_object_menu)
 
     def set_language(self, translate):
-        self._translate = translate
+        self._translate = translate = browser_translator(translate)
+        self.language_changed.emit()
         self.setAccessibleName(translate('Project model tree'))
         with QtCore.QSignalBlocker(self):
             self._sync_design_type_row()
             self._sync_document_name()
             self._sync_annotation_labels()
-            for name, group in self.groups.items():
+            for name, group in (self.groups | self._builtin_commands).items():
                 group.setText(0, translate(name))
                 group.setToolTip(0, translate(name))
             self.joint_group.setText(0, translate('Joints'))
@@ -539,8 +508,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             self.motion_link_group.setToolTip(0, translate('Motion Links'))
             self.tangent_group.setText(0, translate('Tangent Relationships'))
             self.tangent_group.setToolTip(0, translate('Tangent Relationships'))
+            self._mesh_groups.set_language()
+            pose_status = self._component_pose_status() if self.groups['Components'].childCount() else None
             for row in self.component_rows():
-                self._translate_component_row(row)
+                self._translate_component_row(row, pose_status)
                 if (folder := self._component_body_folder(row)) is not None:
                     folder.setText(0, translate('Bodies'))
                     folder.setToolTip(0, translate('Bodies'))
@@ -548,12 +519,21 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                     self._translate_origin_folder(origin)
                 if (sketches := self._component_sketch_folder(row)) is not None:
                     sketches.setText(0, translate('Sketches'))
+                    sketches.setToolTip(0, translate('Sketches'))
                 if (construction:=self._component_datum_folder(row)) is not None:
                     construction.setText(0,translate('Construction planes'))
                     construction.setToolTip(0,translate('Construction planes'))
             for (kind, index), row in self.object_rows.items():
-                if kind == 'body' and index in self._component_hidden_bodies:
+                if label := row.data(0, self.GENERATED_LABEL_ROLE):
+                    self._set_generated_label(row, *label)
+                if kind == 'body':
                     self._sync_body_gate_hint(row, index)
+                elif kind == 'sketch' and row.data(0, self.DERIVE_SOURCE_ROLE):
+                    row.setToolTip(0, '<qt>' + escape(self._derive_hint(row)) + '</qt>')
+                elif kind == 'sketch' and row.data(0, QtCore.Qt.AccessibleDescriptionRole):
+                    self._set_constraint_status(row, True)
+                elif kind == 'datum' and (parts := row.data(0, self.JOINT_HINT_ROLE)):
+                    row.setToolTip(0, ' · '.join(map(translate, parts)))
         self.filter_objects(self.query)
 
     def _component_pose_status(self):
@@ -563,8 +543,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         graph = getattr(self.manager, 'parametric_graph', None)
         if graph is None:
             return set(), set()
-        return (set(active_pins(graph.features, graph.results)),
-                {record.child_occurrence for record in active_grounds(graph.features, graph.results).values()})
+        steps = graph.features
+        return (set(active_pins(steps, graph.results)),
+                {record.child_occurrence for record in active_grounds(steps, graph.results).values()})
 
     def _translate_component_row(self, row, pose_status=None):
         occurrence, _ = row.data(0, self.COMPONENT_ROLE)
@@ -839,23 +820,26 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 entries.insert(0, edit)
             for label, verb in entries:
                 action = menu.addAction(self._translate(label))
+                section(action, surface_section(verb))
                 action.setEnabled(self.visibility_editable())
                 action.triggered.connect(lambda _checked=False, key=verb: self.command_requested.emit(
                     f'surface_body_{key}:{mesh[1]}'))
             return menu
         if isinstance(mesh, (tuple, list)) and len(mesh) == 2 and mesh[0] == 'mesh':
             menu = QtWidgets.QMenu(self)
-            properties = menu.addAction(tool_icon('inspect_body'), 'Mesh Properties…')
+            properties = menu.addAction(tool_icon('inspect_body'), self._translate('Mesh Properties…'))
             properties.setEnabled(self.visibility_editable())
             properties.triggered.connect(lambda: self.command_requested.emit(f'mesh_properties:{mesh[1]}'))
             move = menu.addAction(self._translate('Move Mesh to Component…'))
             move.setEnabled(self.visibility_editable())
             move.triggered.connect(lambda: self.command_requested.emit(f'mesh_move_owner:{mesh[1]}'))
-            repair = menu.addAction('Repair Mesh as Copy…')
+            repair = menu.addAction(self._translate('Repair Mesh as Copy…'))
             repair.setEnabled(self.visibility_editable())
             repair.triggered.connect(lambda: self.command_requested.emit(f'mesh_repair_copy:{mesh[1]}'))
             for verb, label in (('rename', 'Rename Mesh…'), ('duplicate', 'Duplicate Mesh'), ('remove', 'Remove Mesh…')):
                 action = menu.addAction(self._translate(label))
+                if verb == 'remove':
+                    section(action, 'destructive')
                 action.setEnabled(self.visibility_editable())
                 action.triggered.connect(lambda _checked=False, action_name=verb: self.command_requested.emit(
                     f'mesh_collection:{action_name}:{mesh[1]}'))
@@ -878,7 +862,16 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         menu = QtWidgets.QMenu(self)
 
         def command(label, name, icon=None, available=True):
+            label = self._translate(label)
             action = menu.addAction(tool_icon(icon), label) if icon else menu.addAction(label)
+            if name in ('create_components_from_bodies', 'move_to_component'):
+                section(action, 'Component ownership')
+            elif name in ('appearance', 'physical_material'):
+                section(action, 'Appearance and material')
+            elif name in ('body_properties', 'focus', 'timeline'):
+                section(action, 'properties')
+            elif name in ('remove_from_model', 'delete'):
+                section(action, 'destructive')
             action.setEnabled(editable and available)
             action.triggered.connect(lambda: self.object_command_requested.emit(name, key))
             return action
@@ -889,12 +882,12 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 menu.deleteLater()
                 return None
             root = getattr(self.manager, 'active_component_occurrence', None) is None
-            command(self._translate('Show in Timeline'), 'tangent_timeline')
-            command(self._translate('Edit Tangent Relationship'), 'tangent_edit', available=root)
-            command(self._translate('Drive Tangent Relationship'), 'tangent_drive',
+            command('Show in Timeline', 'tangent_timeline')
+            command('Edit Tangent Relationship', 'tangent_edit', available=root)
+            command('Drive Tangent Relationship', 'tangent_drive',
                     available=root and not feature.suppressed and bool(feature.parameters.get('driver'))
                     and feature.id in graph.results)
-            command(self._translate('Unsuppress Tangency' if feature.suppressed else 'Suppress Tangency'),
+            command('Unsuppress Tangency' if feature.suppressed else 'Suppress Tangency',
                     'tangent_suppress', available=root)
             return menu
 
@@ -904,11 +897,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 menu.deleteLater()
                 return None
             root = getattr(self.manager, 'active_component_occurrence', None) is None
-            command(self._translate('Show in Timeline'), 'motion_link_timeline')
-            command(self._translate('Edit Motion Link…'), 'motion_link_edit', available=root)
-            command(self._translate('Animate Linked Joints…'), 'motion_link_animate',
+            command('Show in Timeline', 'motion_link_timeline')
+            command('Edit Motion Link…', 'motion_link_edit', available=root)
+            command('Animate Linked Joints…', 'motion_link_animate',
                     available=root and not feature.suppressed and feature.id in graph.results)
-            command(self._translate('Unsuppress Motion Link' if feature.suppressed else 'Suppress Motion Link'),
+            command('Unsuppress Motion Link' if feature.suppressed else 'Suppress Motion Link',
                     'motion_link_suppress', available=root)
             return menu
 
@@ -919,20 +912,20 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 return None
             root = getattr(self.manager, 'active_component_occurrence', None) is None
             solved = row.state == 'solved'
-            command(self._translate('Show in Timeline'), 'joint_timeline')
-            command(self._translate('Select Components'), 'joint_select', available=bool(row.endpoints))
+            command('Show in Timeline', 'joint_timeline')
+            command('Select Components', 'joint_select', available=bool(row.endpoints))
             if row.kind in MOTION_JOINT_KINDS or row.kind == RIGID_JOINT_KIND:
-                command(self._translate('Edit Joint…'), 'joint_edit', available=solved and root)
+                command('Edit Joint…', 'joint_edit', available=solved and root)
             if row.kind in MOTION_JOINT_KINDS:
-                command(self._translate('Animate Joint…'), 'joint_animate', available=solved and root)
+                command('Animate Joint…', 'joint_animate', available=solved and root)
             if row.kind == 'slider_joint_axis' and graph is not None and solved:
                 from UI.model.slider_contact_drive import offers_slider_contact_drive
 
                 if offers_slider_contact_drive(graph, graph.feature_step(key[1])):
-                    contact = command(self._translate('Drive Slider with Contacts…'), 'joint_contact_drive',
+                    contact = command('Drive Slider with Contacts…', 'joint_contact_drive',
                                       available=root)
                     contact.setObjectName('browserSliderContactDrive')
-            command(self._translate('Unsuppress Joint' if row.state == 'suppressed' else 'Suppress Joint'),
+            command('Unsuppress Joint' if row.state == 'suppressed' else 'Suppress Joint',
                     'joint_suppress', available=root)
             return menu
 
@@ -942,7 +935,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                     and feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch'))
             from UI.model.lost_sketch_support import has_lost_sketch_support
             if feature is not None and feature.kind == 'planar_sketch' and (feature.id in graph.results or has_lost_sketch_support(graph,feature.id)):
-                command(self._translate('Redefine Sketch Plane…'), 'redefine_sketch_plane')
+                command('Redefine Sketch Plane…', 'redefine_sketch_plane')
             if feature is not None and feature.kind == DERIVE_SKETCH_KIND and feature.id in graph.results:
                 for label, op, icon in (('Update Derived Sketch from File…', 'update', 'derive_sketch'),
                                         ('Break Derived Sketch Link…', 'detach', 'break_link')):
@@ -969,10 +962,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 command('Edit Feature', 'edit_construction_feature')
             if (datum is not None and datum.id in graph.results and method != 'user_coordinate_system'
                     and datum.kind in ('datum_plane', 'datum_axis')):
-                resize = menu.addMenu('Resize')
+                resize = menu.addMenu(self._translate('Resize'))
                 current = graph.datum_display_mode(datum.id)
                 for mode, label in (('default', 'Default'), ('extended', 'Extended')):
-                    size = resize.addAction(label)
+                    size = resize.addAction(self._translate(label))
                     size.setCheckable(True)
                     size.setChecked(mode == current)
                     size.setEnabled(editable)
@@ -990,7 +983,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if kind == 'body':
             from UI.main.components_from_bodies import can_create_components
 
-            command(self._translate('Create Components from Bodies'), 'create_components_from_bodies',
+            command('Create Components from Bodies', 'create_components_from_bodies',
                     'new_component', can_create_components(self.manager, self, key))
             command('Appearance…', 'appearance', 'appearance')
             selected = {row for row in self.selected_object_keys() if row[0] == 'body'}
@@ -1011,13 +1004,14 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                     for label, op, icon in (('Update Derived Bodies from File…', 'update', 'derive_solid'),
                                             ('Break Derive Link…', 'detach', 'break_link')):
                         action = menu.addAction(tool_icon(icon), self._translate(label))
+                        section(action, 'Derived geometry')
                         action.setEnabled(editable and self.manager.active_component_occurrence is None)
                         action.triggered.connect(lambda _checked=False, op=op, step=linked[1]:
                                                  self.command_requested.emit(f'derive:{op}:{step}'))
         if item.data(0, QtCore.Qt.CheckStateRole) is not None:
             shown = item.checkState(0) == QtCore.Qt.Checked
             menu.addSeparator()
-            action = menu.addAction('Hide' if shown else 'Show')
+            action = menu.addAction(self._translate('Hide' if shown else 'Show'))
             action.setEnabled(editable)
             action.triggered.connect(lambda: self._set_object_checked(key, not shown))
         if kind == 'body':
@@ -1034,13 +1028,13 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             if kind == 'body' and graph is not None:
                 from UI.main.delete_objects import delete_object_reason
                 from UI.main.remove_objects import can_remove_bodies, selected_root_bodies
-                command(self._translate('Remove'), 'remove_from_model', 'delete_body',
+                command('Remove', 'remove_from_model', 'delete_body',
                         can_remove_bodies(self.manager, self, key))
                 try:
                     reason = delete_object_reason(self.manager, indices=selected_root_bodies(self, key))
                 except ValueError as exc:
                     reason = str(exc)
-                action = command(self._translate('Delete…'), 'delete', 'delete_body', not reason)
+                action = command('Delete…', 'delete', 'delete_body', not reason)
                 action.setToolTip(self._translate(reason or 'Delete the original Timeline operations.'))
                 menu.setToolTipsVisible(True)
             else:
@@ -1068,11 +1062,14 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         action = options.addAction(self._translate('Custom Opacity…'))
         action.triggered.connect(lambda: self.object_command_requested.emit('opacity', (key, None)))
 
-    def _show_object_menu(self, position):
-        item = self.itemAt(position)
+    def _context_menu(self, item):
         menu = (self._component_origin_projection_menu(item) or self._component_placement_menu(item) or self._modeling_mode_menu(item)
                 or self._section_menu(item) or self._named_view_menu(item)
                 or self._selection_set_menu(item) or self._object_menu(item))
+        return organize_menu(menu, self._translate) if menu is not None else None
+
+    def _show_object_menu(self, position):
+        menu = self._context_menu(self.itemAt(position))
         if menu is not None:
             try:
                 menu.exec(self.viewport().mapToGlobal(position))
@@ -1138,6 +1135,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         occurrences = tuple(role[0] for role in roles)
         action = menu.addAction(self._translate('Position Selected Components…'),
                                 lambda: self.command_requested.emit('position_components:' + ':'.join(occurrences)))
+        section(action, 'Component placement')
         if editable and graph is not None:
             try:
                 plan = prepare_position_set(graph, occurrences)
@@ -1156,6 +1154,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         occurrences = tuple(role[0] for role in roles)
         action = menu.addAction(self._translate('Position and Rotate…'),
                                 lambda: self.command_requested.emit('orient_components:' + ':'.join(occurrences)))
+        section(action, 'Component placement')
         if editable:
             try:
                 plan = prepare_position_set(graph, occurrences, allow_single=True)
@@ -1168,7 +1167,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     def _add_appearance_removal(self, menu, keys):
         if self.visibility_editable() and self.appearance_removal_review is not None:
             if invoke := self.appearance_removal_review(keys):
-                menu.addAction(tool_icon('appearance'), self._translate('Remove Appearance Override…'), invoke)
+                action = menu.addAction(tool_icon('appearance'), self._translate('Remove Appearance Override…'), invoke)
+                section(action, 'Appearance and material')
 
     def _component_placement_menu(self, item):
         graph = self.manager.parametric_graph if self.manager is not None else None
@@ -1247,6 +1247,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         menu.addSeparator()
         action = menu.addAction(self._translate('Translate Component…'),
                                 lambda: self.command_requested.emit('translate_component:' + role[0]))
+        section(action, 'Component placement')
         editable_bodies = (self.visibility_editable() and self._component_body_folder(item) is not None
                            and active is None)
         self._add_position_set_action(menu, item, graph, editable_bodies)
@@ -1255,6 +1256,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if step is not None and step.kind == 'component_create':
             pattern = menu.addAction(self._translate('Component Pattern…'),
                                      lambda: self.command_requested.emit('spatial_component_pattern:' + role[0]))
+            section(pattern, 'Copy and pattern')
             pattern.setEnabled(editable_bodies and not child and not has_children)
         if linked:
             from UI.model.component_spatial_pattern import SPATIAL_PATTERN
@@ -1262,10 +1264,12 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             title = 'Edit Component Pattern…' if SPATIAL_PATTERN in step.parameters else 'Edit Linked Position…'
             edit = menu.addAction(self._translate(title),
                                   lambda: self.command_requested.emit('edit_linked_position:' + role[0]))
+            section(edit, 'Component placement')
             edit.setEnabled(editable_bodies)
         if not child and not has_children and step is not None and step.kind == 'component_create':
             move_mesh = menu.addAction(self._translate('Position Mesh Component…'),
                 lambda: self.command_requested.emit('position_mesh_component:' + role[0]))
+            section(move_mesh, 'Component placement')
             move_mesh.setEnabled(self.visibility_editable() and active is None and not editable_bodies
                                  and not shared and not pinned and role[0] not in self.hidden_components
                                  and any(mesh.visible and mesh.attachment is not None
@@ -1273,6 +1277,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         project_copy = menu.addAction(
             self._translate('Save Component Copy As…'),
             lambda: self.command_requested.emit('save_component_project_copy:' + role[0]))
+        section(project_copy, 'Copy and pattern')
         try:
             from UI.model.component_project_copy import component_copy_members
             component_copy_members(graph, role[0], self._mesh_groups.meshes)
@@ -1281,6 +1286,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             project_copy.setEnabled(False)
         copy = menu.addAction(self._translate('Copy Component'),
                               lambda: self.command_requested.emit('copy_component:' + role[0]))
+        section(copy, 'Copy and pattern')
         copy.setEnabled(editable_bodies and not external and not detached)
         if external:
             from UI.model.assembly_context import eligible_assembly_frames
@@ -1305,6 +1311,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 ('Refresh Assembly Context…', 'refresh_context'),
             ):
                 action = menu.addAction(self._translate(caption))
+                section(action, 'Assembly references' if action_id in ('create_context', 'refresh_context')
+                        else 'External reference')
                 action.setEnabled(self.visibility_editable() and active is None and
                                   (action_id not in ('edit_in_place', 'create_context', 'refresh_context') or terminal))
                 if action_id=='replace' and not terminal:
@@ -1314,27 +1322,32 @@ class ModelBrowser(QtWidgets.QTreeWidget):
 
         duplicate = menu.addAction(self._translate('Duplicate as New Component…'),
                                    lambda: self.command_requested.emit('duplicate_component:' + role[0]))
+        section(duplicate, 'Copy and pattern')
         duplicate.setEnabled(editable_bodies)
         from UI.model.component_graph import COMPONENT_MIRROR_KIND
 
         mirror = menu.addAction(self._translate('Mirror Component'),
                                 lambda: self.command_requested.emit('mirror_component:' + role[0]))
+        section(mirror, 'Copy and pattern')
         mirror.setEnabled(editable_bodies and not shared and not external and
                           step is not None and step.kind != COMPONENT_MIRROR_KIND)
         if step is not None and step.kind == COMPONENT_MIRROR_KIND:
             edit_mirror = menu.addAction(self._translate('Edit Component Mirror'),
                                          lambda: self.command_requested.emit('edit_component_mirror:' + key))
+            section(edit_mirror, 'Copy and pattern')
             edit_mirror.setEnabled(editable_bodies)
         menu.addSeparator()
         from UI.model.component_appearance import visible_component_appearance
         from UI.model.component_material import component_material_target
 
         appearance = menu.addAction(tool_icon('appearance'), self._translate('Appearance…'))
+        section(appearance, 'Appearance and material')
         appearance.setEnabled(self.visibility_editable() and active in (None, role[0]) and
                               visible_component_appearance(graph, role[0], self.hidden_bodies) is not None)
         appearance.triggered.connect(lambda: self.command_requested.emit('component_appearance:' + role[0]))
         self._add_appearance_removal(menu, {('component', role[0])})
         material = menu.addAction(tool_icon('physical_material'), self._translate('Physical Material…'))
+        section(material, 'Appearance and material')
         try:
             component_material_target(graph, role[0])
             material.setEnabled(self.visibility_editable() and active is None)
@@ -1342,9 +1355,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             material.setEnabled(False)
         material.triggered.connect(lambda: self.command_requested.emit('component_material:' + role[0]))
         properties = menu.addAction(tool_icon('inspect_body'), self._translate('Component Properties'))
+        section(properties, 'properties')
         properties.setEnabled(self.visibility_editable())
         properties.triggered.connect(lambda: self.command_requested.emit('component_properties:' + role[0]))
         remove = menu.addAction(tool_icon('delete_body'), self._translate('Remove'))
+        section(remove, 'destructive')
         remove.setEnabled(self.visibility_editable() and active is None and not shared and not external
                           and not has_children and not pinned and not grounded)
         remove.triggered.connect(lambda: self.command_requested.emit('remove_component:' + role[0]))
@@ -1352,6 +1367,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
 
         reason = delete_object_reason(self.manager, occurrence=role[0])
         delete = menu.addAction(tool_icon('delete_body'), self._translate('Delete…'))
+        section(delete, 'destructive')
         delete.setEnabled(self.visibility_editable() and not reason)
         delete.setToolTip(self._translate(reason or 'Delete the original Timeline operations.'))
         delete.triggered.connect(lambda: self.command_requested.emit('delete_component_history:' + role[0]))
@@ -1387,7 +1403,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         enabled = manager is not None and manager.current_part is not None and not (
             manager.interaction_locked or manager.sketch_editing or manager.selecting_sketch_plane)
         for label, command in actions:
-            action = menu.addAction(label)
+            action = menu.addAction(self._translate(label))
             action.setEnabled(enabled)
             action.triggered.connect(lambda _checked=False, cmd=command: self.command_requested.emit(cmd))
         return menu
@@ -1486,7 +1502,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                                                  or manager.selecting_sketch_plane or manager.pending_sketch)
         menu = QtWidgets.QMenu(self)
         for label, identity in actions:
-            action = menu.addAction(label)
+            action = menu.addAction(self._translate(label))
             action.setEnabled(editable)
             action.triggered.connect(lambda _checked=False, identity=identity: self.command_requested.emit(identity))
         return menu
@@ -1585,8 +1601,19 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         elif kind == 'legacy_sketch':
             self.manager.sketchs_data[identity]['label'] = name
         with QtCore.QSignalBlocker(self):
+            item.setData(0, self.GENERATED_LABEL_ROLE, None)
             item.setText(0, name)
             item.setToolTip(0, f'{name} ({identity})' if kind == 'origin' else name)
+            if kind == 'body':
+                self._sync_body_gate_hint(item, identity)
+        if self.query:
+            self.filter_objects(self.query)
+
+    def _set_generated_label(self, item, template, index):
+        item.setData(0, self.GENERATED_LABEL_ROLE, (template, index))
+        title = self._translate(template).format(index=index)
+        item.setText(0, title)
+        item.setToolTip(0, title)
 
     def _resolved_body_labels(self, bodies, ids):
         resolved = {}
@@ -1624,6 +1651,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     def _add_command(self, group, name, command, icon):
         item = self._add_item(self.groups[group], name, icon)
         item.setData(0, QtCore.Qt.UserRole + 1, command)
+        return item
 
     def set_named_views(self, names):
         group = self.groups['Named Views']
@@ -1634,7 +1662,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 group.takeChild(index)
         for name in names:
             self._add_command('Named Views', name, f'view:{name}', 'view_menu')
-        self.tree_changed.emit()
+        self.filter_objects(self.query)
 
     def _selection_set_menu(self, item):
         if item is None or item.parent() is not self.groups['Selection Sets']:
@@ -1643,8 +1671,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if not command or not command.startswith('selection_set:'):
             return None
         menu = QtWidgets.QMenu(self)
-        select = menu.addAction('Select Set')
-        update = menu.addAction('Update with Current Selection')
+        select = menu.addAction(self._translate('Select Set'))
+        update = menu.addAction(self._translate('Update with Current Selection'))
         manager = self.manager
         idle = manager is not None and not (
             manager.interaction_locked or manager.sketch_editing or manager.selecting_sketch_plane)
@@ -1666,7 +1694,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         group.setHidden(not sets)
         if sets:
             group.setExpanded(True)
-        self.tree_changed.emit()
+        self.filter_objects(self.query)
 
     def expanded_groups(self):
         if self.unfiltered_expansion is not None:
@@ -1675,8 +1703,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
 
     def restore_expansion(self, groups):
         if self.unfiltered_expansion is not None:
-            root, _, component_expansion = self.unfiltered_expansion
-            self.unfiltered_expansion = root, list(groups), component_expansion
+            root, _, branch_states = self.unfiltered_expansion
+            self.unfiltered_expansion = root, list(groups), branch_states
             return
         for name, item in self.groups.items():
             item.setExpanded(name in groups)
@@ -1700,10 +1728,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 return True
         return super().event(event)
 
-    def visible_rows_height(self):
+    def visible_rows_height(self, *, limit=None):
         height = 8
         item = self.document
-        while item is not None:
+        while item is not None and (limit is None or height < limit):
             height += self.visualItemRect(item).height()
             item = self.itemBelow(item)
         return height
@@ -1729,7 +1757,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
 
     def _mesh_row(self, mesh):
         row = QtWidgets.QTreeWidgetItem([mesh.name])
-        row.setIcon(0, tool_icon('box'))
+        row.setIcon(0, tool_icon('tessellate_body'))
         # A mesh key never becomes a native solid/face selection.
         row.setData(0, QtCore.Qt.UserRole, ('mesh', mesh.identity))
         row.setData(0, self.OBJECT_ROLE, ('mesh', mesh.identity))
@@ -1749,7 +1777,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 tip += ' · ' + self._translate('Owner component: {name}').format(name=label)
             else:
                 tip += ' · ' + self._translate('Owner component unavailable')
-        row.setToolTip(0, tip)
+        row.setToolTip(0, '<qt>' + escape(row.text(0)) + '<br>' + escape(tip) + '</qt>')
 
     def mesh_item(self, identity):
         return self._mesh_groups.mesh_row(identity)
@@ -1845,7 +1873,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
 
     def _set_sketch_definition_icon(self, item, graph, identity):
         complete = self._sketch_is_fully_constrained(graph, identity)
-        status = 'Fully constrained' if complete else ''
+        status = self._translate('Fully constrained') if complete else ''
         if item.data(0, QtCore.Qt.AccessibleDescriptionRole) == status:
             return
         if complete and self._fully_constrained_icon is None:
@@ -1868,6 +1896,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 icon.addPixmap(pixmap)
             self._fully_constrained_icon = icon
         item.setIcon(0, self._fully_constrained_icon if complete else tool_icon('sketch'))
+        self._set_constraint_status(item, complete)
+
+    def _set_constraint_status(self, item, complete):
+        status = self._translate('Fully constrained') if complete else ''
         item.setData(0, QtCore.Qt.AccessibleDescriptionRole, status)
         item.setToolTip(0, f'{item.text(0)} · {status}' if status else item.text(0))
 
@@ -1986,6 +2018,21 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         item.setData(0, self.OBJECT_ROLE, key)
         self.object_rows[key] = item
 
+    def _branch_key(self, row):
+        # A geometry refresh can replace the QTreeWidgetItems while a search is open.
+        if key := row.data(0, self.OBJECT_ROLE):
+            return tuple(key)
+        for role in (self.BODY_DROP_ROLE, self.COMPONENT_SKETCH_FOLDER, self.COMPONENT_DATUM_FOLDER,
+                     QtCore.Qt.UserRole + 12):
+            if (identity := row.data(0, role)) is not None:
+                return role, identity
+        if key := row.data(0, QtCore.Qt.UserRole):
+            return tuple(key)
+        for name, folder in self._annotation_groups.items():
+            if row is folder:
+                return 'annotation', name
+        return row
+
     def filter_objects(self, text):
         if text != self.query:
             self.mark_revealed(None)
@@ -1994,88 +2041,67 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.query = text
         words = text.casefold().split()
         if words and self.unfiltered_expansion is None:
-            self.unfiltered_expansion = (self.document.isExpanded(), self.expanded_groups(),
-                                         self._component_expansion())
-            self.document.setExpanded(True)
-        def filter_component(row, prefix):
-            branch = (prefix + ' ' + row.text(0)).casefold()
-            matches = all(word in branch for word in words)
-            for i in range(row.childCount()):
-                child = row.child(i)
-                if child.data(0, self.COMPONENT_ROLE) is not None:
-                    matches = filter_component(child, branch) or matches
+            self.unfiltered_expansion = self.document.isExpanded(), self.expanded_groups(), {}
+        branch_states = self.unfiltered_expansion[2] if self.unfiltered_expansion else {}
+        relationships = (self.joint_group, self.motion_link_group, self.tangent_group)
+        if not words and self.unfiltered_expansion is None:
+            # The common geometry refresh doesn't need to walk every leaf again.
+            for name, group in self.groups.items():
+                if name == 'Relationships':
+                    group.setHidden(not any(branch.childCount() for branch in relationships))
                 else:
-                    section = branch + ' bodies ' + child.text(0).casefold()
-                    folder_match = all(word in section for word in words)
-                    body_match = False
-                    for j in range(child.childCount()):
-                        body = child.child(j)
-                        show = all(word in section + ' ' + body.text(0).casefold() for word in words)
-                        body.setHidden(not show)
-                        body_match |= show
-                    child.setHidden(not (folder_match or body_match))
-                    if words and body_match:
-                        child.setExpanded(True)
-                    matches |= folder_match or body_match
-            row.setHidden(not matches)
-            if words and matches:
-                row.setExpanded(True)
-            return matches
-
-        for label, group in self.groups.items():
-            section = label + ' ' + group.text(0)
-            any_visible = not words or all(word in section.casefold() for word in words)
-            if label == 'Relationships':
-                any_branch = False
-                for folder in (self.joint_group, self.motion_link_group, self.tangent_group):
-                    branch = section + ' ' + folder.text(0)
-                    visible = False
-                    for index in range(folder.childCount()):
-                        item = folder.child(index)
-                        match = all(word in (branch + ' ' + item.text(0)).casefold() for word in words)
-                        item.setHidden(not match)
-                        visible |= match
-                    folder.setHidden(not visible)
-                    any_branch |= visible
-                    if words and visible:
-                        folder.setExpanded(True)
-                group.setHidden(not any_branch)
-                if words and any_branch:
-                    group.setExpanded(True)
-                continue
-            for index in range(group.childCount()):
-                item = group.child(index)
-                matches = not words or all(word in (section + ' ' + item.text(0)).casefold() for word in words)
-                if label == 'Components':
-                    matches = filter_component(item, section)
-                item.setHidden(not matches)
-                any_visible |= matches
-            empty_geometry = label in ('Bodies', 'Components', 'Surface Bodies', 'Mesh Bodies', 'Sketches', 'Construction planes', 'Analysis',
-                                       'Selection Sets') and not group.childCount()
-            group.setHidden(not any_visible or empty_geometry)
-            if words and any_visible:
-                group.setExpanded(True)
-        if not words and self.unfiltered_expansion is not None:
-            root, expansion, component_expansion = self.unfiltered_expansion
-            self.unfiltered_expansion = None
-            self.document.setExpanded(root)
-            for row in self.component_rows():
-                identity = row.data(0, self.COMPONENT_ROLE)[0]
-                if identity in component_expansion:
-                    expanded, bodies_expanded = component_expansion[identity]
-                    row.setExpanded(expanded)
-                    if bodies_expanded is not None and row.childCount():
-                        if (folder := self._component_body_folder(row)) is not None:
-                            folder.setExpanded(bodies_expanded)
-            self.restore_expansion(expansion)
-        else:
+                    group.setHidden(name != 'Origin' and not group.childCount())
             self.tree_changed.emit()
+            return
+
+        def visit(row, prefix):
+            path = prefix
+            if words:
+                path += ' ' + row.text(0).casefold()
+                if generated := row.data(0, self.GENERATED_LABEL_ROLE):
+                    path += ' ' + generated[0].format(index=generated[1]).casefold()
+            children = row.childCount()
+            any_visible = False
+            for i in range(children):
+                if visit(row.child(i), path):
+                    any_visible = True
+            if row is self.groups['Relationships']:
+                show = any_visible
+            elif not children and (row in relationships or (
+                    row.parent() is self.document and row is not self.groups['Origin'])):
+                show = False
+            else:
+                show = any_visible or all(word in path for word in words)
+            row.setHidden(not show)
+            if children:
+                if row.parent() is not self.document:
+                    key = self._branch_key(row)
+                    if words:
+                        branch_states.setdefault(key, row.isExpanded())
+                    elif key in branch_states:
+                        row.setExpanded(branch_states[key])
+                if words and any_visible:
+                    row.setExpanded(True)
+            return show
+
+        with QtCore.QSignalBlocker(self):
+            if words:
+                self.document.setExpanded(True)
+            for label, group in self.groups.items():
+                visit(group, label.casefold())
+            if not words and self.unfiltered_expansion is not None:
+                root, expansion, _ = self.unfiltered_expansion
+                self.unfiltered_expansion = None
+                self.document.setExpanded(root)
+                self.restore_expansion(expansion)
+        self.tree_changed.emit()
 
     def _add_reviewed_selection_action(self,menu,label,keys):
         manager=self.manager
         graph,part=manager.parametric_graph,manager.current_part
         keys=tuple(keys)
         action=menu.addAction(self._translate(label))
+        section(action, 'Component ownership' if label == 'Select Owning Component' else 'Component selection')
         action.setEnabled(bool(keys) and self.visibility_editable()
                           and all(key in self.object_rows for key in keys))
         action.triggered.connect(lambda:self._select_reviewed_objects(manager,graph,part,keys))
@@ -2148,6 +2174,13 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 if (item := self.object_rows.get((kind, index))) is not None:
                     item.setSelected(True)
 
+    @staticmethod
+    def _ancestors_expanded(item):
+        while (item := item.parent()) is not None:
+            if not item.isExpanded():
+                return False
+        return True
+
     def sync_scene_selection(self, *, preserve=(), preserve_mesh=False):
         if self.body_target_picker is not None:
             return
@@ -2164,8 +2197,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                         and (mesh := item.data(0, QtCore.Qt.UserRole)) and mesh[0] == 'mesh')
         rows.extend(self.sketch_annotation_rows[index] for kind, index in getattr(self.manager, 'history_selection_items', ())
                     if kind == 'constraint' and index in self.sketch_annotation_rows)
-        if set(rows) == set(self.selectedItems()) and all(
-                self.document.isExpanded() and item.parent().isExpanded() for item in rows):
+        if set(rows) == set(self.selectedItems()) and all(self._ancestors_expanded(row) for row in rows):
             return
         expanded = False
         with QtCore.QSignalBlocker(self):
@@ -2196,14 +2228,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if index.data(QtCore.Qt.CheckStateRole) is None:
             return QtCore.QRect()
         option = QtWidgets.QStyleOptionViewItem()
-        self.initViewItemOption(option)
-        option.widget = self
         option.rect = self.visualRect(index)
-        self.itemDelegate().initStyleOption(option, index)
-        rect = VisibilityDelegate.eye_rect(option)
-        if rect.isValid():
-            return QtCore.QRect(rect.left(), option.rect.top(), rect.width(), option.rect.height())
-        return QtCore.QRect()
+        return VisibilityDelegate.eye_rect(option)
+
+    def drawBranches(self, painter, rect, index):
+        draw_branches(self, painter, rect, index)
 
     def _update_marker(self, attribute, index):
         previous = getattr(self, attribute)
@@ -2235,9 +2264,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             index = self.indexAt(event.pos())
             if self.eye_rect(index).contains(event.pos()):
                 state = index.data(QtCore.Qt.CheckStateRole)
-                action = 'Hide' if state == QtCore.Qt.Checked.value else 'Show'
-                text = f'{action} {index.data()}' if self.visibility_editable() else 'Visibility is unavailable during this operation.'
-                QtWidgets.QToolTip.showText(event.globalPos(), text, self.viewport())
+                action = self._translate('Hide' if state == QtCore.Qt.Checked.value else 'Show')
+                text = (f'{action} {index.data()}' if self.visibility_editable()
+                        else self._translate('Visibility is unavailable during this operation.'))
+                QtWidgets.QToolTip.showText(event.globalPos(), text, self.viewport(), self.eye_rect(index))
                 return True
         return super().viewportEvent(event)
 
@@ -2335,20 +2365,22 @@ class ModelBrowser(QtWidgets.QTreeWidget):
 
     def _translate_origin_folder(self, folder):
         folder.setText(0, self._translate('Origin'))
+        folder.setToolTip(0, folder.text(0))
         for index in range(folder.childCount()):
             item = folder.child(index)
             _, (_, part) = item.data(0, QtCore.Qt.UserRole)
             name = ('Origin Point' if part == 'point' else '{axis} Axis' if len(part) == 1 else '{axis} Plane')
             item.setText(0, self._translate(name).format(axis=part))
+            item.setToolTip(0, item.text(0))
 
     def _add_component_origin_folder(self, row, identity, expanded):
         from UI.model.component_origin_frame import ORIGIN_PARTS
 
-        folder = self._add_item(row, 'Origin', 'origin')
+        folder = self._add_item(row, 'Origin', 'user_coordinate_system')
         folder.setData(0, QtCore.Qt.UserRole, ('component_origin_group', identity))
         folder.setFlags(folder.flags() & ~QtCore.Qt.ItemIsSelectable)
         for part in ORIGIN_PARTS:
-            item = self._add_item(folder, part, 'plane' if len(part) == 2 else 'origin')
+            item = self._add_item(folder, part, 'plane' if len(part) == 2 else 'user_coordinate_system')
             item.setFlags(item.flags() & ~QtCore.Qt.ItemIsSelectable)
             item.setData(0, QtCore.Qt.UserRole, ('component_origin_part', (identity, part)))
         self._translate_origin_folder(folder)
@@ -2446,6 +2478,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         value = getattr(graph, 'design_intent', HYBRID_DESIGN)
         label = self._translate(DESIGN_LABELS.get(value, DESIGN_LABELS[HYBRID_DESIGN]))
         self.design_type_row.setText(0, self._translate('Design type: {type}').format(type=label))
+        self.design_type_row.setToolTip(0, self.design_type_row.text(0))
 
     def _refresh_geometry(self, manager):
         self._sync_design_type_row()
@@ -2485,7 +2518,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             feature = graph.feature_step(step_id)
             external = feature is not None and feature.kind == EXTERNAL_KIND
             parent = definition_rows.get(occurrence.owner_definition_id, components_group)
-            row = self._add_item(parent, definition.name, 'external_component' if external else 'folder')
+            row = self._add_item(parent, definition.name, 'external_component' if external else 'combine')
             definition_rows.setdefault(definition.identity, row)
             row.setData(0, self.COMPONENT_ROLE, (identity, definition.identity))
             occurrence_serial[definition.identity] += 1
@@ -2494,16 +2527,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             row.setData(0, self.COMPONENT_NAME_ROLE, label)
             self._apply_component_swatch(row)
             self._register_object(row, ('component', identity))
+            source = (feature.parameters['basename'], feature.parameters['revision'][:12]) if external else None
+            row.setData(0, self.COMPONENT_DETAILS_ROLE, (definition.part_number, definition.description, source))
             self._translate_component_row(row, pose_status)
-            hints = [f"{self._translate('Part Number')}: {definition.part_number}"] if definition.part_number else []
-            if definition.description:
-                hints.append(definition.description)
-            if external:
-                args = feature.parameters
-                hints.append(self._translate('External source: {name} · pinned {revision}').format(
-                    name=args['basename'], revision=args['revision'][:12]))
-            if hints:
-                row.setToolTip(0, '<qt>' + '<br>'.join(escape(value).replace('\n', '<br>') for value in hints) + '</qt>')
             expanded, bodies_expanded = expansion.get(identity, (True, True))
             if members.get(identity):
                 folder = self._add_item(row, self._translate('Bodies'), 'folder')
@@ -2562,18 +2588,17 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             for index, _ in enumerate(bodies):
                 parent = body_folders.get(by_body.get(index), groups['Bodies'])
                 derived = derived_label(graph, ids[index]) if graph is not None and index < len(ids) else None
-                title = labels.get(index, {}).get('name', derived[0] if derived else f'Body {index + 1}')
+                title = labels.get(index, {}).get('name', derived[0] if derived else '')
                 item = self._add_item(parent, title, 'derive_solid' if derived and derived[2] else 'box')
+                if not title:
+                    self._set_generated_label(item, 'Body {index}', index + 1)
                 if derived and derived[2]:
                     args = graph.feature_step(derived[1]).parameters
-                    hint = self._translate('Derive source: {name} · pinned {revision}').format(
-                        name=args['basename'], revision=args['revision'][:12])
-                    item.setData(0, self.DERIVE_SOURCE_ROLE, hint)
+                    item.setData(0, self.DERIVE_SOURCE_ROLE, (args['basename'], args['revision'][:12]))
                 self._register_object(item, ('body', index))
                 self._set_appearance_row(item, self._rendered_body_colors.get(index), self._rendered_body_opacities.get(index))
                 item.setData(0, QtCore.Qt.UserRole, ('body', index))
                 item.setCheckState(0, QtCore.Qt.Unchecked if index in self._manually_hidden_bodies else QtCore.Qt.Checked)
-                self._sync_body_gate_hint(item, index)
         else:
             self._body_actor = self._body_mesh = self._body_display_mesh = None
             self.appearance_finish_texture = None
@@ -2591,7 +2616,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if graph is not None:
             from UI.model.component_sketch_scope import read_sketch_scope
 
-            for feature in graph.features:
+            steps = graph.features
+            for feature in steps:
                 if 'sketch' in feature.kind:
                     linked_sketch = feature.kind == DERIVE_SKETCH_KIND
                     scope = read_sketch_scope(feature.parameters) if feature.kind == 'planar_sketch' else None
@@ -2610,9 +2636,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                     item = self._add_item(parent, feature.name, 'derive_sketch' if linked_sketch else 'sketch')
                     if linked_sketch:
                         args = feature.parameters
-                        hint = self._translate('Derive source: {name} · pinned {revision}').format(
-                            name=args['basename'], revision=args['revision'][:12])
-                        item.setToolTip(0, '<qt>' + escape(hint) + '</qt>')
+                        item.setData(0, self.DERIVE_SOURCE_ROLE, (args['basename'], args['revision'][:12]))
+                        item.setToolTip(0, '<qt>' + escape(self._derive_hint(item)) + '</qt>')
                     else:
                         self._set_sketch_definition_icon(item, graph, feature.id)
                     self._register_object(item, ('sketch', feature.id))
@@ -2621,9 +2646,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                         item.setData(0, QtCore.Qt.UserRole, ('sketch', feature.id))
                         item.setCheckState(0, QtCore.Qt.Checked if any(manager.object_visibility.intent(actor) for actor in actors) else QtCore.Qt.Unchecked)
                 elif feature.kind in JOINT_ORIGIN_KINDS:
-                    item = self._add_item(groups['Joint Origins'], feature.name, 'view_isometric')
+                    item = self._add_item(groups['Joint Origins'], feature.name, 'user_coordinate_system')
                     self._register_object(item, ('datum', feature.id))
-                    live = live_joint_frame(graph, feature.id)
+                    live = live_joint_frame(graph, feature.id, features=steps)
                     if live is not None:
                         item.setData(0, QtCore.Qt.UserRole, ('datum', feature.id))
                         item.setCheckState(0, QtCore.Qt.Checked if feature.id in manager.visible_datum_planes else QtCore.Qt.Unchecked)
@@ -2632,13 +2657,15 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                                 'joint_origin_edge_intersection': 'Intersection of two straight edges',
                                 'joint_origin_circle_center': 'Circular edge center',
                                 'joint_origin_face_center': 'Planar face centroid'}.get(feature.kind, 'Root XYZ orientation')
+                        parts = [mode]
                         if data.direction is not None:
-                            mode += '; X is based on a projected straight edge'
+                            parts.append('X is based on a projected straight edge')
                         elif data.body_x is not None:
-                            mode += '; X follows the owning body'
-                        item.setToolTip(0, mode)
+                            parts.append('X follows the owning body')
                     else:
-                        item.setToolTip(0, 'Joint origin is suppressed or no longer attached to its original body and occurrence.')
+                        parts = ['Joint origin is suppressed or no longer attached to its original body and occurrence.']
+                    item.setData(0, self.JOINT_HINT_ROLE, parts)
+                    item.setToolTip(0, ' · '.join(map(self._translate, parts)))
                 elif feature.kind in ('construction_pattern', 'construction_mirror'):
                     row = self._add_item(groups['Construction planes'], feature.name, 'folder')
                     row.setFlags(row.flags() & ~QtCore.Qt.ItemIsSelectable)
@@ -2678,21 +2705,26 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             for index, (identity, sketch) in enumerate(manager.sketchs_data.items(), 1):
                 if ('legacy_sketch', identity) in manager.removed_project_objects:
                     continue
-                item = self._add_item(groups['Sketches'], sketch.get('label', f'Sketch {index}'), 'sketch')
+                item = self._add_item(groups['Sketches'], sketch.get('label', ''), 'sketch')
+                if 'label' not in sketch:
+                    self._set_generated_label(item, 'Sketch {index}', index)
                 self._register_object(item, ('legacy_sketch', identity))
                 item.setData(0, QtCore.Qt.UserRole, ('legacy_sketch', identity))
                 item.setCheckState(0, QtCore.Qt.Checked if any(manager.object_visibility.intent(actor) for actor in self._sketch_actors(manager, identity, legacy=True)) else QtCore.Qt.Unchecked)
         for index, plane in enumerate(manager.construction_planes, 1):
             if ('construction', plane['name']) in manager.removed_project_objects:
                 continue
-            item = self._add_item(groups['Construction planes'], plane.get('label', f'Offset plane {index}'), 'plane')
+            item = self._add_item(groups['Construction planes'], plane.get('label', ''), 'plane')
+            if 'label' not in plane:
+                self._set_generated_label(item, 'Offset plane {index}', index)
             self._register_object(item, ('construction', plane['name']))
             self._actor_checkbox(item, plane.get('name'))
         for name in ('Bodies', 'Components', 'Sketches', 'Construction planes', 'Joint Origins'):
             groups[name].setHidden(not groups[name].childCount())
         self._refresh_joints(manager)
         self._populate_sketch_annotations()
-        for group in groups.values():
+        for group in (*groups.values(), *body_folders.values(), *datum_folders.values(),
+                      *sketch_folders.values(), *pattern_rows.values()):
             self._sync_group_visibility(group)
 
     def _refresh_joints(self, manager):
@@ -2842,7 +2874,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     def body_topology(self, bodies=None):
         part = self.manager.current_part
         if self._body_topology is None or self._body_topology[0] is not part:
-            self._body_topology = part, BodyTopology.from_part(part, list(part.solids()) if bodies is None else bodies)
+            known = getattr(self.manager, '_selection_body_groups', None)
+            if known is not None and known[0] is part and (known[1] >= 0).all():
+                self._body_topology = part, BodyTopology(known[1], {})
+            else:
+                self._body_topology = part, BodyTopology.from_part(part, list(part.solids()) if bodies is None else bodies)
         return self._body_topology[1]
 
     def _body_descriptions(self, bodies):
@@ -2984,7 +3020,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             if item.data(0, self.COMPONENT_ROLE) is not None:
                 self._set_component_visibility(item, visible)
                 bodies_changed = True
-            elif item.parent() is self.document or item is self.joint_group:
+            elif role is None and item.childCount():
                 for child in self._visibility_children(item):
                     if child.checkState(0) != target_state:
                         child.setCheckState(0, target_state)
@@ -3098,10 +3134,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     def _set_appearance_row(self, item, color, opacity):
         item.setData(0, self.APPEARANCE_ROLE, color)
         item.setData(0, self.OPACITY_ROLE, opacity)
-        tags = [f'Appearance {color.upper()}'] if color is not None else []
-        if opacity is not None:
-            tags.append(f'{opacity}% opacity')
-        item.setToolTip(0, ' · '.join([item.text(0), *tags]) if tags else '')
+        self._sync_body_gate_hint(item, item.data(0, self.OBJECT_ROLE)[1])
 
     def body_opacity(self, index):
         return self._rendered_body_opacities.get(index, DEFAULT_BODY_OPACITY)
@@ -3330,15 +3363,35 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         identity = item.data(0, self.COMPONENT_ROLE)[0]
         item.setCheckState(0, QtCore.Qt.Unchecked if identity in self.hidden_components else QtCore.Qt.Checked)
         active = getattr(self.manager, 'active_component_occurrence', None) == identity
-        item.setToolTip(0, self._translate('Active component for new solid primitives (root XYZ).' if active
-                                         else 'Component visibility does not change the visibility settings of its bodies.'))
+        hints = [item.text(0)]
+        if details := item.data(0, self.COMPONENT_DETAILS_ROLE):
+            number, description, source = details
+            if number:
+                hints.append(f"{self._translate('Part Number')}: {number}")
+            if description:
+                hints.append(description)
+            if source:
+                hints.append(self._translate('External source: {name} · pinned {revision}').format(
+                    name=source[0], revision=source[1]))
+        hints.append(self._translate('Active component for new solid primitives (root XYZ).' if active
+                                     else 'Component visibility does not change the visibility settings of its bodies.'))
+        item.setToolTip(0, '<qt>' + '<br>'.join(escape(s).replace('\n', '<br>') for s in hints) + '</qt>')
+
+    def _derive_hint(self, item):
+        name, revision = item.data(0, self.DERIVE_SOURCE_ROLE)
+        return self._translate('Derive source: {name} · pinned {revision}').format(name=name, revision=revision)
 
     def _sync_body_gate_hint(self, item, index):
-        derive = item.data(0, self.DERIVE_SOURCE_ROLE)
-        hidden = (self._translate('Hidden by its component. This eye controls the individual body setting.')
-                  if index in self._component_hidden_bodies else '')
-        item.setToolTip(0, '<qt>' + '<br>'.join(escape(hint) for hint in (derive, hidden) if hint) + '</qt>'
-                        if derive else hidden)
+        hints = [item.text(0)]
+        if index in self._component_hidden_bodies:
+            hints.append(self._translate('Hidden by its component. This eye controls the individual body setting.'))
+        if item.data(0, self.DERIVE_SOURCE_ROLE):
+            hints.append(self._derive_hint(item))
+        if color := item.data(0, self.APPEARANCE_ROLE):
+            hints.append(self._translate('Appearance {color}').format(color=color.upper()))
+        if (opacity := item.data(0, self.OPACITY_ROLE)) is not None:
+            hints.append(self._translate('{value}% opacity').format(value=opacity))
+        item.setToolTip(0, '<qt>' + '<br>'.join(map(escape, hints)) + '</qt>')
 
     def _set_component_visibility(self, item, visible):
         identity = item.data(0, self.COMPONENT_ROLE)[0]

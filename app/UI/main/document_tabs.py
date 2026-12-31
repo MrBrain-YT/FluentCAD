@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING
 
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.home_ui_panel import StartPanel
+from UI.main.home_ui_text import home_translator
 from UI.main.workspace_controls import chrome_button
 from UI.main.icons import tool_icon
 from UI.main.panel_inputs import PanelInputs, run_viewport_tool
@@ -13,6 +15,7 @@ from UI.main.project_access_mode import project_access
 from UI.model.snapshot import load_snapshot
 
 if TYPE_CHECKING:
+    from UI.model.fusion_documents import CloudFile
     from UI.main.offline_document_recovery import OfflineRecoveryState
     from UI.model.offline_linked_recovery import LinkedOfflineRecoveryEntry
     from UI.model.offline_project_copy import OfflineWorkspace
@@ -43,102 +46,9 @@ class Document:
     resident_bundle_workspace: "OfflineWorkspace | None" = None
     offline_recovery: "OfflineRecoveryState | None" = None
     linked_recovery_source: "LinkedOfflineRecoveryEntry | None" = None
-
-
-class StartPanel(QtWidgets.QFrame):
-    def __init__(self, owner, documents):
-        super().__init__(owner.viewport)
-        self.documents = documents
-        self.setObjectName('startPanel')
-        self.setAccessibleName('Start working')
-        layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(18, 14, 18, 14)
-        header = QtWidgets.QHBoxLayout()
-        heading = QtWidgets.QLabel('FluentCAD · Home')
-        heading.setObjectName('startPanelTitle')
-        header.addWidget(heading, 1)
-        header.addWidget(chrome_button('close_panel', 'Close Home', documents.dismiss_home))
-        layout.addLayout(header)
-        actions = QtWidgets.QGridLayout()
-        for index, (label, callback) in enumerate((
-                ('New Design', documents.new),
-                ('Create Sketch', lambda: owner.command_actions['sketch'].trigger()),
-                ('Open Project…', documents.open_file),
-                ('Recover…', documents.open_recovery))):
-            button = QtWidgets.QPushButton(label)
-            button.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
-            button.clicked.connect(lambda _checked=False, action=callback: self._run(action))
-            actions.addWidget(button, index // 2, index % 2)
-        layout.addLayout(actions)
-        self.recovery_notice = QtWidgets.QLabel('Recovery snapshots are available.')
-        layout.addWidget(self.recovery_notice)
-        self.recent = QtWidgets.QListWidget()
-        self.recent.setAccessibleName('Recent projects')
-        self.recent.setMaximumHeight(180)
-        self.recent.itemActivated.connect(
-            lambda item: self._run(lambda: documents.open_file(path=item.data(QtCore.Qt.UserRole))))
-        self.recent.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
-        self.recent.customContextMenuRequested.connect(self.recent_menu)
-        layout.addWidget(self.recent)
-        owner.viewport.installEventFilter(self)
-        self.hide()
-
-    def _run(self, callback):
-        self.documents.dismiss_home()
-        callback()
-
-    def eventFilter(self, watched, event):
-        if event.type() in (QtCore.QEvent.Resize, QtCore.QEvent.Show):
-            self.reposition()
-        return super().eventFilter(watched, event)
-
-    def hideEvent(self, event):
-        super().hideEvent(event)
-        # Exposing a native VTK child underneath this Qt overlay does not
-        # reliably invalidate its entire canvas on Windows. Queue a fresh
-        # frame after the Home overlay has been removed.
-        plotter = getattr(self.documents.owner, 'plotter', None)
-        if plotter is not None and plotter.isVisible():
-            plotter.update()
-
-    def reposition(self):
-        width = min(455, max(180, self.parentWidget().width() - 30))
-        height = min(self.sizeHint().height(), max(100, self.parentWidget().height() - 26))
-        self.setGeometry((self.parentWidget().width() - width) // 2, (self.parentWidget().height() - height) // 2, width, height)
-
-    def refresh(self):
-        self.recent.clear()
-        owner = self.documents.owner
-        offline = self.documents.project_offline()
-        available = False
-        if owner.preferences['recovery_on_start']:
-            if offline:
-                available = self.documents.has_offline_recovery()
-            else:
-                directory = owner.recovery.directory
-                available = directory is not None and directory.is_dir() and next(directory.glob('*.fcad'), None) is not None
-        self.recovery_notice.setVisible(available)
-        pinned = () if offline else self.documents.read_paths('pinned')
-        paths = () if offline else dict.fromkeys([*pinned, *self.documents.read_paths('recent')])
-        for path in paths:
-            item = QtWidgets.QListWidgetItem(('★  ' if path in pinned else '') + Path(path).name)
-            item.setData(QtCore.Qt.UserRole, path)
-            item.setToolTip(path)
-            self.recent.addItem(item)
-        self.recent.setVisible(bool(paths))
-        self.reposition()
-
-    def recent_menu(self, point):
-        item = self.recent.itemAt(point)
-        if item is None:
-            return
-        path = item.data(QtCore.Qt.UserRole)
-        pinned = path in self.documents.read_paths('pinned')
-        menu = QtWidgets.QMenu(self.recent)
-        menu.addAction('Unpin project' if pinned else 'Pin project', lambda: self.documents.pin(path, not pinned))
-        menu.addAction('Remove from recent projects', lambda: self.documents.remove_recent(path))
-        menu.exec(self.recent.viewport().mapToGlobal(point))
-        menu.deleteLater()
+    fusion: "CloudFile | None" = None
+    fusion_saving: bool = False
+    fusion_fingerprint: object = None
 
 
 class DocumentTabBar(QtWidgets.QTabBar):
@@ -151,18 +61,54 @@ class DocumentTabBar(QtWidgets.QTabBar):
         self.press = None
         self.drag_index = -1
         self.dragged = False
+        self._close_title = 'Close design tab'
+        self.setElideMode(QtCore.Qt.ElideMiddle)
+        self.setUsesScrollButtons(True)
+
+    def set_language(self, translate):
+        self.setAccessibleName(translate('Open projects'))
+        self._close_title = translate('Close design tab')
+        for button in self.findChildren(QtWidgets.QToolButton, 'documentTabClose'):
+            button.setToolTip(self._close_title)
+            button.setAccessibleName(self._close_title)
+
+    def tabSizeHint(self, index):
+        # Share the available strip equally, even for one exceptionally long name.
+        size = super().tabSizeHint(index)
+        size.setWidth(self.fontMetrics().horizontalAdvance('M') * 14 + 60)
+        return size
+
+    def minimumTabSizeHint(self, index):
+        size = self.tabSizeHint(index)
+        size.setWidth(60 + self.fontMetrics().horizontalAdvance('Ab…12 *'))
+        return size
+
+    def minimumSizeHint(self):
+        size = super().minimumSizeHint()
+        if self.count() > 1 and self.usesScrollButtons():
+            # Keep the active tab's close button clear of the two scroll arrows.
+            arrow = self.style().pixelMetric(QtWidgets.QStyle.PM_TabBarScrollButtonWidth, None, self)
+            size.setWidth(max(size.width(), self.minimumTabSizeHint(0).width() + 2 * arrow))
+        return size
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        # Ampersands in user filenames are literal, never a keyboard mnemonic.
+        option.text = option.text.replace('&', '&&')
 
     def tabInserted(self, index):
         super().tabInserted(index)
-        self.setTabIcon(index, tool_icon('document'))
+        self.setTabIcon(index, tool_icon('box'))
         if not self.tabsClosable():
             return
         side = QtWidgets.QTabBar.ButtonPosition(
             self.style().styleHint(QtWidgets.QStyle.SH_TabBar_CloseButtonPosition, None, self))
         native = self.tabButton(index, side)
-        button = chrome_button('close_panel', 'Close design tab', neutral=True)
+        button = chrome_button('close_panel', self._close_title, neutral=True)
         button.setObjectName('documentTabClose')
-        button.setIconSize(QtCore.QSize(14, 14))
+        # Use the tab close style without the larger application toolbar padding.
+        button.setProperty('chrome', False)
+        button.setIconSize(QtCore.QSize(16, 16))
         button.setFixedSize(20, 20)
         button.setFocusPolicy(QtCore.Qt.NoFocus)
         self.setTabButton(index, side, button)
@@ -234,6 +180,8 @@ class Documents:
         self.home_open = False
         self.home_dismissed = False
         self.start = StartPanel(owner, self)
+        if isinstance(self.tabs, DocumentTabBar):
+            self.tabs.set_language(home_translator(owner))
         self.tabs.addTab(self._visible_project_title(self.current))
         self.tabs.setTabData(0, self.current)
         self.tabs.setMovable(True)
@@ -352,11 +300,19 @@ class Documents:
 
     def _label_project_tab(self, index, document, translate=None):
         title = Documents._visible_project_title(self, document, translate)
+        if getattr(document, 'fusion', None):
+            title += '  ·  Fusion Team'
+            if document.fusion_saving:
+                title += ' …'
         self.tabs.setTabText(index, title + (' *' if document.dirty else ''))
-        self.tabs.setTabToolTip(index, document.path or title)
+        self.tabs.setTabToolTip(index, document.fusion.name if getattr(document, 'fusion', None) else document.path or title)
 
     def set_language(self, translate):
         # Do not switch, reopen or recompute dirty state on a locale change.
+        if start := getattr(self, 'start', None):
+            start.set_language()
+        if isinstance(self.tabs, DocumentTabBar):
+            self.tabs.set_language(home_translator(self.owner))
         for index, document in enumerate(self.documents):
             Documents._label_project_tab(self, index, document, translate)
 
@@ -369,6 +325,8 @@ class Documents:
         fingerprint = owner.document_fingerprint()
         if fingerprint is not None or not manager.interaction_locked and not manager.sketch_editing:
             document.dirty = fingerprint != document.baseline
+            if getattr(document, 'fusion_saving', False):
+                document.fusion_fingerprint = fingerprint
         Documents._label_project_tab(self, self.index, document)
         available = not (manager.sketch_editing or manager.selecting_sketch_plane or manager.interaction_locked)
         empty = (manager.current_part is None and manager.parametric_graph is None
@@ -390,7 +348,7 @@ class Documents:
     def toggle_home(self):
         manager = self.owner.action_manager
         if not self.can_switch() or manager.sketch_editing or manager.selecting_sketch_plane:
-            self.owner.report_status('Finish or cancel the open operation before opening Home.')
+            self._project_status('Finish or cancel the open operation before opening Home.')
             self.refresh()
         elif self.start.isVisible():
             self.dismiss_home()
@@ -429,10 +387,11 @@ class Documents:
         if index < 0:
             return None
         menu = QtWidgets.QMenu(self.tabs)
-        close = menu.addAction('Close Tab', lambda: self.close(self.index_of(document)))
+        tr = home_translator(self.owner)
+        close = menu.addAction(tr('Close Tab'), lambda: self.close(self.index_of(document)))
         close.setEnabled(self.can_switch())
-        others = menu.addAction('Close Other Tabs', lambda: self.close_relative(document))
-        right = menu.addAction('Close Tabs to the Right', lambda: self.close_relative(document, right_only=True))
+        others = menu.addAction(tr('Close Other Tabs'), lambda: self.close_relative(document))
+        right = menu.addAction(tr('Close Tabs to the Right'), lambda: self.close_relative(document, right_only=True))
         others.setEnabled(self.can_switch() and len(self.documents) > 1)
         right.setEnabled(self.can_switch() and index < len(self.documents) - 1)
         menu.addSeparator()
@@ -442,8 +401,8 @@ class Documents:
             if 0 <= current < len(self.documents) and 0 <= current + delta < len(self.documents):
                 self.tabs.moveTab(current, current + delta)
 
-        menu.addAction('Move Tab Left', lambda: shift(-1)).setEnabled(index > 0)
-        menu.addAction('Move Tab Right', lambda: shift(1)).setEnabled(index < len(self.documents) - 1)
+        menu.addAction(tr('Move Tab Left'), lambda: shift(-1)).setEnabled(index > 0)
+        menu.addAction(tr('Move Tab Right'), lambda: shift(1)).setEnabled(index < len(self.documents) - 1)
         return menu
 
     def show_tab_menu(self, point):
@@ -484,7 +443,7 @@ class Documents:
         if not self.can_switch():
             with QtCore.QSignalBlocker(self.tabs):
                 self.tabs.setCurrentIndex(self.index)
-            self.owner.report_status('Finish or cancel the open operation to switch documents.')
+            self._project_status('Finish or cancel the open operation to switch documents.')
             return
         try:
             self.capture()
@@ -499,7 +458,7 @@ class Documents:
             self.home_open = self.home_dismissed = False
             doc = self.current
             self.owner.restore_document_state(doc.state, doc.path)
-            if doc.path is not None and doc.baseline is None and not doc.dirty:
+            if (doc.path is not None or doc.fusion) and doc.baseline is None and not doc.dirty:
                 doc.baseline = self.owner.document_fingerprint()
         finally:
             self.switching = False
@@ -507,10 +466,11 @@ class Documents:
 
     def add(self, document, *, reuse_blank=True):
         if not self.can_switch():
-            self.owner.report_status('Finish or cancel the open operation first.')
+            self._project_status('Finish or cancel the open operation first.')
             return False
         manager = self.owner.action_manager
-        if (reuse_blank and len(self.documents) == 1 and not self.current.path and manager.current_part is None
+        if (reuse_blank and len(self.documents) == 1 and not self.current.path and not self.current.fusion
+                and manager.current_part is None
                 and manager.parametric_graph is None and not manager.sketch_editing
                 and not (getattr(self.owner, 'mesh_scene', None) is not None and self.owner.document_meshes())
                 and getattr(getattr(self.owner, 'canvas_images', None), 'image', None) is None):
@@ -520,7 +480,7 @@ class Documents:
                 self.tabs.setTabData(0, document)
                 self.home_open = self.home_dismissed = False
                 self.owner.restore_document_state(document.state, document.path)
-                if document.path is not None:
+                if document.path is not None or document.fusion:
                     document.baseline = self.owner.document_fingerprint()
             finally:
                 self.switching = False
@@ -551,7 +511,7 @@ class Documents:
 
     def choose_new(self):
         if not self.can_switch():
-            self.owner.report_status('Finish or cancel the open operation first.')
+            self._project_status('Finish or cancel the open operation first.')
             return False
         from UI.main.design_type_dialog import DesignTypeDialog
         from UI.model.design_intent import HYBRID_DESIGN
@@ -570,7 +530,7 @@ class Documents:
 
     def _confirm_close(self, document):
         owner = self.owner
-        tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
+        tr = home_translator(owner)
         title = tr('Close Project')
         prompt = tr('Save changes to {project}?').format(project=self._visible_project_title(document, tr))
         options = QtWidgets.QMessageBox
@@ -617,6 +577,9 @@ class Documents:
         if index == self.index:
             self.refresh()
         document = self.documents[index]
+        if document.fusion_saving:
+            self.owner.report_status('Fusion Team…')
+            return
         if document.dirty:
             active, state = self.current, document.state
             path, baseline = document.path, document.baseline
@@ -637,7 +600,7 @@ class Documents:
                     self.tabs.setCurrentIndex(index)
                 if self.current is not document or self.index != index or not self.save():
                     return
-                if self.current is not document or self.index_of(document) != index:
+                if self.current is not document or self.index_of(document) != index or document.fusion_saving:
                     return
         if len(self.documents) == 1:
             self.switching = True
@@ -707,7 +670,7 @@ class Documents:
             self._project_status('Finish or cancel the open operation first.')
             return False
         owner = self.owner
-        tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
+        tr = home_translator(owner)
         route = desktop_offline_recovery(owner)
         if route is None:
             return False
@@ -767,8 +730,9 @@ class Documents:
             if paths:
                 choices = sorted(paths, key=lambda item: item.stat().st_mtime, reverse=True)
                 labels = [item.stem for item in choices]
-                label, ok = self.owner.panel_inputs.getItem(self.owner.window, 'Recover Project', 'Saved recovery snapshot',
-                                                             labels, 0, False)
+                tr = home_translator(self.owner)
+                label, ok = self.owner.panel_inputs.getItem(self.owner.window, tr('Recover Project'),
+                                                           tr('Saved recovery snapshot'), labels, 0, False)
                 if ok:
                     self.open_file(path=choices[labels.index(label)], recover=True)
                 return
@@ -781,8 +745,7 @@ class Documents:
         return self._project_route()[2] is not None
 
     def _project_status(self, message):
-        tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
-        self.owner.report_status(tr(message))
+        self.owner.report_status(home_translator(self.owner)(message))
 
     def _shared_folder_path(self):
         value = getattr(getattr(self.owner, 'data_panel', None), 'shared_path', '')
@@ -806,8 +769,9 @@ class Documents:
 
     def open_file(self, *, path=None, recover=False, offline_workspace=None):
         owner = self.owner
+        tr = home_translator(owner)
         if not self.can_switch():
-            owner.report_status('Finish or cancel the open operation first.')
+            owner.report_status(tr('Finish or cancel the open operation first.'))
             return False
         active = self.current
         route = self._project_route()
@@ -827,8 +791,8 @@ class Documents:
             fingerprint = owner.document_fingerprint()
             directory = (str(offline_workspace.path) if offline_workspace is not None else
                          str(owner.recovery.directory) if recover and owner.recovery.directory else '')
-            path, _ = QtWidgets.QFileDialog.getOpenFileName(owner.window, 'Recover Project' if recover else 'Open Project',
-                                                            directory, 'FluentCAD model (*.fcad)')
+            title = tr('Recover Project' if recover else 'Open Project')
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(owner.window, title, directory, tr('FluentCAD model (*.fcad)'))
             if not path:
                 return False
             if (self.current is not active or not self.can_switch() or self._project_route() != route
@@ -866,6 +830,11 @@ class Documents:
                 if document.path and Path(document.path) == resolved:
                     self.tabs.setCurrentIndex(index)
                     return True
+        # Load the isolated geometry worker concurrently with document
+        # reconstruction, so the first Delete need not wait for OCCT startup.
+        if isinstance(getattr(owner, 'window', None), QtWidgets.QMainWindow):
+            from UI.main.heal_process import prewarm
+            prewarm(owner)
         try:
             if offline_workspace is not None:
                 data, observed = offline_workspace.open_project(path)
@@ -898,10 +867,10 @@ class Documents:
             if not restored:
                 self.remember(path)
                 owner.recovery.saved()
-            owner.report_status('Unfinished sketch recovered.' if state['draft'] is not None else f'Opened {Path(path).name}')
+            owner.report_status(tr('Unfinished sketch recovered.') if state['draft'] is not None else
+                                tr('Opened {name}').format(name=Path(path).name))
             return True
         except (OSError, ValueError, RuntimeError) as exc:
-            tr = getattr(getattr(owner, 'shell_language', None), 'text', str) if offline_workspace else str
             QtWidgets.QMessageBox.warning(owner.window, tr('Open Project'), tr(str(exc)))
             return False
 
@@ -917,6 +886,12 @@ class Documents:
             owner.report_status('Create a sketch, canvas, solid body, or mesh before saving.')
             return False
         document = self.current
+        if getattr(document, 'fusion_saving', False):
+            owner.report_status('Fusion Team…')
+            return False
+        if getattr(document, 'fusion', None) and not save_as:
+            from UI.main.fusion_document_actions import save_cloud
+            return save_cloud(self, document)
         path = document.path
         original_path = path
         selecting_target = save_as or not path
@@ -967,7 +942,7 @@ class Documents:
             self._project_status('Choose a new filename; existing shared project copies are not replaced.')
             return False
         if selecting_target:
-            start = path or ''
+            start = path or (document.fusion.name if getattr(document, 'fusion', None) else '')
             if offline_workspace is not None:
                 start = str(offline_workspace.path / (Path(document.title).name + '.fcad'))
             elif panel is not None and panel.isVisible() and (
@@ -1074,6 +1049,7 @@ class Documents:
             owner.report_status(tr(str(exc)))
             return False
         self.current.path = path
+        self.current.fusion = None
         self.current.file_revision = _tracked_revision(path)
         self.current.shared_source = None
         self.current.shared_output = path if shared_target else None

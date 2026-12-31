@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import build123d as cad
 import numpy as np
 
+from UI.model.solid_topology import has_closed_edges
 from UI.model.extrusion_adjacent import AdjacentFaceLimit, extrude_to_adjacent_faces
 
 
@@ -727,3 +728,41 @@ def import_step_body(path, current_part=None):
     if shape is None or not shape.solids() or not shape.is_valid:
         raise ValueError('The STEP file does not contain valid solid geometry.')
     return combine_solid(shape, 'new_body', current_part)
+
+
+def import_iges_body(path):
+    """Read closed B-reps or sew one unambiguous shell for solid editing."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Sewing
+    from OCP.BRepLib import BRepLib
+    from OCP.IFSelect import IFSelect_RetDone
+    from OCP.IGESControl import IGESControl_Reader
+
+    reader = IGESControl_Reader()
+    if reader.ReadFile(str(path)) != IFSelect_RetDone:
+        raise ValueError('Unable to read the IGES file.')
+    roots = reader.NbRootsForTransfer()
+    if not roots or reader.TransferRoots() != roots or reader.OneShape().IsNull():
+        raise ValueError('Unable to read the IGES file.')
+    source = cad.Compound.cast(reader.OneShape())
+    bodies = source.solids()
+    invalid = 'Choose an IGES file with closed solid bodies or one watertight shell.'
+    if not bodies:
+        # IGES 144 stores trimmed faces separately. Do not invent caps or
+        # guess which of several nested shells should become voids.
+        sewing = BRepBuilderAPI_Sewing(1.e-5)
+        sewing.Add(source.wrapped)
+        sewing.Perform()
+        if sewing.SewedShape().IsNull() or sewing.NbFreeEdges() or sewing.NbMultipleEdges():
+            raise ValueError(invalid)
+        shells = cad.Compound.cast(sewing.SewedShape()).shells()
+        if len(shells) != 1 or len(shells[0].faces()) != len(source.faces()):
+            raise ValueError(invalid)
+        solid = cad.Solid(shells[0])
+        if not BRepLib.OrientClosedSolid_s(solid.wrapped):
+            raise ValueError(invalid)
+        bodies = [solid]
+    elif set(source.faces()) != {f for body in bodies for f in body.faces()}:
+        raise ValueError(invalid)
+    if any(not body.is_valid or not has_closed_edges(body) or not body.volume > 0 for body in bodies):
+        raise ValueError(invalid)
+    return cad.Part(bodies)

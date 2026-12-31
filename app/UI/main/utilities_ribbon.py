@@ -50,7 +50,7 @@ def populate_utilities_ribbon(owner, layout):
     owner.ribbon_group(layout, 'utilities_make', 'Make', [
         ('save_as_mesh', 'Save As Mesh…', lambda: save_mesh_command(owner)),
         ('utilities_printing', '3D Printing', owner.enter_printing_workspace),
-    ], {'save_as_mesh'})
+    ], {'save_as_mesh'}, wide=('utilities_printing',))
     owner.ribbon_group(layout, 'utilities_inspect', 'Inspect', [
         ('inspect', 'Measure', owner.open_measure),
         ('interference', 'Interference', lambda: owner.inspect_solid_analysis('interference')),
@@ -62,12 +62,14 @@ def populate_utilities_ribbon(owner, layout):
         ('curvature_analysis', 'Curvature Map Analysis', lambda: owner.inspect_solid_analysis('curvature')),
         ('check_model_geometry', 'Check Model Geometry…', lambda: check_model_geometry(owner)),
         ('timeline_compute_time', 'Timeline Compute Time…', owner.show_timeline_compute_time),
-    ], {'inspect', 'interference', 'section_analysis', 'check_model_geometry'})
+    ], {'inspect', 'interference', 'section_analysis', 'check_model_geometry'},
+        wide=('center_of_mass', 'draft_analysis', 'zebra_analysis', 'curvature_analysis',
+              'environment_analysis', 'timeline_compute_time'))
     owner.ribbon_group(layout, 'utilities_select', 'Select', [
         ('clear_selection', 'Clear Selection', owner.action_manager.clear_scene_selection),
         ('invert_selection', 'Invert Selection', owner.invert_view_selection),
         ('selection_filters', 'Selection Filters', owner.edit_selection_filters),
-    ], {'clear_selection'})
+    ], {'clear_selection'}, wide=('selection_filters', 'invert_selection'))
     owner.ribbon_group(layout, 'utilities_materials', 'Materials', [
         ('manage_materials', 'Manage Materials…', owner.manage_materials),
     ], {'manage_materials'})

@@ -85,6 +85,19 @@ def _ref(obj, name, kind):
     return _string(relation.get('id'))
 
 
+def _archive_record(payload):
+    """Fusion Team can return a collection even for a single requested format."""
+    data = payload.get('data')
+    if isinstance(data, list):
+        if len(data) != 1:
+            raise FusionError('Autodesk did not return a unique archive for this version.')
+        data = data[0]
+    if (not isinstance(data, dict) or data.get('type') not in ('jobs', 'downloads')
+            or not isinstance(data.get('id'), str) or not data['id']):
+        raise FusionError('Autodesk returned an invalid archive or job record.')
+    return data
+
+
 def _trusted(url, *, web=False):
     try:
         parts = urlsplit(_string(url))
@@ -100,7 +113,8 @@ def _trusted(url, *, web=False):
                 and all(part and not part.startswith('-') and not part.endswith('-')
                         for part in host.split('.'))
                 and '\\' not in url and ' ' not in url)
-    return host.endswith('.amazonaws.com') or host == 'developer.api.autodesk.com'
+    return (host.endswith('.amazonaws.com') or host == 'developer.api.autodesk.com'
+            or re.fullmatch(r'cdn\.[a-z0-9-]+\.oss\.api\.autodesk\.com', host) is not None)
 
 
 def web_view_url(url):
@@ -119,6 +133,21 @@ def _oss(storage):
     bucket, slash, key = storage[len(_STORAGE):].partition('/')
     _check(slash)
     return f'/oss/v2/buckets/{_key(bucket)}/objects/{_key(key)}'
+
+
+def _archive_storage(record):
+    # Fusion's downloads endpoint returns an escaped key in the OSS URN
+    # (e.g. Gear%20GT2.f3d). _oss will encode it as a path segment once.
+    storage = _ref(record, 'storage', 'objects')
+    prefix, slash, key = storage.partition('/')
+    _check(prefix.startswith(_STORAGE) and slash)
+    try:
+        decoded = unquote(key, errors='strict')
+    except UnicodeDecodeError:
+        raise FusionError('Autodesk returned an invalid archive storage key.') from None
+    if not decoded.isprintable() or any(s in ('', '.', '..') for s in decoded.split('/')):
+        raise FusionError('Autodesk returned an invalid archive storage key.')
+    return prefix + '/' + decoded
 
 
 def _data(project):
@@ -142,21 +171,28 @@ class FusionTeam:
     """One user session. Token and signed links never go into project metadata."""
 
     def __init__(self, token, *, request=None):
-        self._token = _string(token)
+        # A session supplies a fresh token before each APS request, including
+        # those inside multi-step transfers. Fixed tokens remain supported.
+        self._token = token if callable(token) else _string(token)
         self._request = request or requests.request
 
-    def _send(self, method, url, *, signed=False, job_result=None, **kwargs):
+    def _send(self, method, url, *, signed=False, job_result=None, renew=False, **kwargs):
         headers = kwargs.pop('headers', {})
         if signed:
             _check(_trusted(url))
         else:
             _check(url.startswith(_API + '/'))
-            headers['Authorization'] = 'Bearer ' + self._token
+            token = self._token(renew=renew) if callable(self._token) else self._token
+            headers['Authorization'] = 'Bearer ' + _string(token)
         try:
             with self._request(method, url, headers=headers, allow_redirects=False,
                                timeout=(10, 90), stream=True, **kwargs) as response:
                 if response.status_code in (409, 412):
                     raise Conflict(_CHANGED)
+                if (response.status_code == 401 and not signed and method == 'GET'
+                        and not renew and callable(self._token)):
+                    # A token can expire in flight. Never replay a mutation or a signed URL.
+                    return self._send(method, url, job_result=job_result, renew=True, **kwargs)
                 if response.status_code in (401, 403):
                     raise FusionError('Sign in again or check your Fusion Team permissions.')
                 if response.status_code == 429:
@@ -293,15 +329,16 @@ class FusionTeam:
         return version, tuple(fmt for fmt in ('f3d', 'f3z') if any(
             _object(row).get('fileType') == fmt for row in formats))
 
-    def archive(self, project, version, fmt, cancel):
-        """Ask Autodesk to assemble the archive, including external references."""
+    def archive(self, project, version, fmt, cancel, *, with_format=False):
+        """Ask Autodesk for the exact revision. An F3Z request may yield a single F3D."""
         _check(fmt in ('f3d', 'f3z'))
         base = _data(project)
         body = {'jsonapi': {'version': '1.0'}, 'data': {
             'type': 'downloads', 'attributes': {'format': {'fileType': fmt}},
             'relationships': {'source': _resource('versions', _string(version))}}}
-        record = _object(self._api(base + '/downloads', body).get('data'))
+        record = _archive_record(self._api(base + '/downloads', body))
         job = _key(record.get('id'))
+        from_job = record['type'] == 'jobs'
         deadline = monotonic() + 600
         while record.get('type') == 'jobs':
             status = _object(record.get('attributes')).get('status')
@@ -310,12 +347,37 @@ class FusionTeam:
             _check(status in ('queued', 'processing', 'finished') and _key(record.get('id')) == job)
             if cancel.wait(2):
                 raise FusionError('Archive download cancelled.')
-            record = _object(self._api(base + '/jobs/' + job, job_result=base + '/downloads/').get('data'))
-        _check(record.get('type') == 'downloads' and _ref(record, 'source', 'versions') == version)
-        _check(_object(_object(record.get('attributes')).get('format')).get('fileType') == fmt)
+            record = _archive_record(self._api(base + '/jobs/' + job, job_result=base + '/downloads/'))
+        # The result of a version-scoped POST or its own job normally carries
+        # only a storage relationship. If APS echoes the source, verify it too.
+        relations = _object(record.get('relationships'))
+        if 'source' in relations and _ref(record, 'source', 'versions') != version:
+            raise FusionError('Autodesk returned an archive for another version.')
+        if 'source' not in relations and from_job and _key(record['id']) != job:
+            raise FusionError('Autodesk returned an archive from another job.')
+        actual = _object(_object(record.get('attributes')).get('format')).get('fileType')
+        if actual != fmt and (fmt, actual) != ('f3z', 'f3d'):
+            raise FusionError('Autodesk returned an unexpected archive format.')
         if cancel.is_set():
             raise FusionError('Archive download cancelled.')
-        return self._read_object(_ref(record, 'storage', 'objects'))
+        storage = _archive_storage(record)
+        # Prepared archives can live outside the source project's OSS bucket.
+        # Use the temporary download link when present, without an APS token.
+        meta = relations['storage'].get('meta')
+        link = meta.get('link') if isinstance(meta, dict) else None
+        href = link.get('href') if isinstance(link, dict) else None
+        if href and _trusted(href) and urlsplit(href).query:
+            data = self._send('GET', href, signed=True)
+        else:
+            data = self._read_object(storage)
+        if with_format:
+            from UI.model.f3z_import import container_format
+            try:
+                actual = container_format(data, actual)
+            except ValueError:
+                raise FusionError('Invalid or oversized Fusion archive.') from None
+            return actual, data
+        return data
 
     def _upload(self, project, folder, name, data, previous):
         body = {'jsonapi': {'version': '1.0'}, 'data': {

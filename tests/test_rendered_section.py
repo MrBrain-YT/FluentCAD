@@ -39,6 +39,7 @@ class RenderedSectionTest(unittest.TestCase):
         p = self.plotter = pv.Plotter(off_screen=True, window_size=(600, 440))
         self.addCleanup(p.close)
         body = cad.Box(20, 15, 8) - cad.Cylinder(3, 10)
+        self.solid, = body.solids()
         mesh = self.mesh = b123d_to_pro_mesh(body)
         self.actor = p.add_mesh(mesh, name='main_part', color='#84a56a', lighting=False)
         self.source = SectionBody(0, mesh, '#84a56a')
@@ -123,6 +124,79 @@ class RenderedSectionTest(unittest.TestCase):
             self.assertIsNone(pane.mirror.actor('section_cap_0'))
             self.assertEqual(pane.mirror.actor('main_part').GetMapper().GetNumberOfClippingPlanes(), 0)
 
+    def test_multiple_solids_without_face_ids_keep_separate_visible_sections(self):
+        from types import SimpleNamespace
+        from UI.main.body_coloring import BodyTopology
+        from UI.main.section_controller import SectionController
+
+        model = cad.Compound([self.solid, cad.Pos(20, 0, 0) * cad.Box(4, 6, 8)])
+        mesh = b123d_to_pro_mesh(model)
+        ids = mesh.cell_data['face_id'].copy()
+        del mesh.cell_data['face_id']
+        self.actor.GetMapper().SetInputData(mesh)
+        topology = BodyTopology.from_part(model, list(model.solids()))
+        browser = SimpleNamespace(body_topology=lambda: topology, hidden_bodies=set())
+        manager = SimpleNamespace(current_part=model, plotter=self.plotter)
+        controller = SectionController(SimpleNamespace(action_manager=manager, model_browser=browser))
+
+        def refresh():
+            bodies = controller._visible_bodies(self.actor)
+            self.visual.refresh(self.actor, bodies, self.options.orient(self.basis), self.options, render=False)
+
+        refresh()
+        self.assertEqual(set(self.visual.parts), {0, 1})
+        first = self.visual.parts[0].cap_data
+        self.assertAlmostEqual(first.area, 300. - np.pi * 9., delta=.03)
+        self.assertAlmostEqual(self.visual.parts[1].cap_data.area, 24., delta=.01)
+        refresh()
+        self.assertIs(self.visual.parts[0].cap_data, first)
+        browser.hidden_bodies.add(1)
+        refresh()
+        self.assertEqual(set(self.visual.parts), {0})
+        self.assertNotIn('section_cap_1', self.plotter.actors)
+        browser.hidden_bodies.clear()
+        refresh()
+        self.assertEqual(set(self.visual.parts), {0, 1})
+        # A renderer can restore face IDs on the same VTK object.
+        mesh.cell_data['face_id'] = ids
+        refresh()
+        self.assertTrue(all(p.pipeline._closed for p in self.visual.parts.values()))
+        self.assertAlmostEqual(self.visual.parts[1].cap_data.area, 24., delta=.01)
+
+    def test_native_solid_recovers_split_display_seam_without_covering_the_bore(self):
+        broken = self.mesh.extract_cells(np.arange(1, self.mesh.n_cells)).extract_surface(
+            algorithm='dataset_surface')
+        self.actor.GetMapper().SetInputData(broken)
+        body = SectionBody(0, broken, '#84a56a', self.solid)
+        before = self.solid.volume
+        def refresh(params):
+            self.visual.refresh(self.actor, [body], params.orient(self.basis), params, render=False)
+
+        refresh(self.options)
+        props = self.visual.parts[0]
+        self.assertFalse(props.pipeline._closed)
+        cap = props.cap_data
+        self.assertAlmostEqual(cap.area, 300. - np.pi * 9., delta=.03)
+        self.assertTrue(np.all(np.linalg.norm(props.hatch_data.points[:, :2], axis=1) > 2.98))
+        self.assertFalse(props.surface.GetPickable())
+        refresh(replace(self.options, hatch=False))
+        self.assertIs(props.cap_data, cap)
+        self.assertIsNone(props.lines)
+        self.plotter.remove_actor(props.surface, render=False)
+        refresh(self.options)
+        self.assertTrue(self.plotter.renderer.HasViewProp(props.surface))
+        self.assertIsNotNone(props.lines)
+        # A vertical section through the hole must show two independent islands.
+        self.basis = SectionPlane.principal('XZ')
+        for flip in (False, True):
+            refresh(replace(self.options, offset=0., flip=flip))
+            self.assertAlmostEqual(props.cap_data.area, (20. - 6.) * 8., delta=.02)
+            self.assertTrue(np.all(np.abs(props.hatch_data.points[:, 0]) >= 2.99))
+        refresh(replace(self.options, offset=100.))
+        self.assertIsNone(props.surface)
+        self.assertIsNone(props.lines)
+        self.assertAlmostEqual(self.solid.volume, before)
+
 
 class LiveSectionPanelTest(unittest.TestCase):
     def setUp(self):
@@ -153,11 +227,15 @@ class LiveSectionPanelTest(unittest.TestCase):
         self.plotter.show(auto_close=False)
 
     def test_real_panel_measures_visible_solids_and_travels_with_current_cut(self):
+        status = self.layout.window.statusBar()
+        status.showMessage('Select a planar face to create another sketch.')
         self.assertTrue(self.layout.inspect_solid_analysis('section'))
         dialog = self.layout.active_operation_dialog
+        self.assertEqual(status.currentMessage(), dialog.message.text())
         graph = self.manager.parametric_graph
         original = self.manager.current_part
         dialog.set_plane(SectionPlane.principal('XY'), 'XY')
+        self.assertEqual(status.currentMessage(), dialog.message.text())
         panel = dialog.measurement
         panel.setChecked(True)
         panel.compute.click()
@@ -174,6 +252,7 @@ class LiveSectionPanelTest(unittest.TestCase):
         self.assertIsNone(panel.results)
         self.layout.cancel_selection()
         self.assertIsNone(self.layout.active_operation_dialog)
+        self.assertFalse(status.currentMessage())
         self.assertEqual(self.sections.book.entries, ())
         self.assertIs(self.manager.parametric_graph, graph)
         self.assertIs(self.manager.current_part, original)

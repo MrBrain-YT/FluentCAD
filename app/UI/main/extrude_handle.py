@@ -6,9 +6,12 @@ import vtk
 from PySide6 import QtCore, QtWidgets
 from shiboken6 import isValid
 
+from UI.main.layout_grid import LayoutGridOverlay, layout_grid_plan
 from UI.main.move_plane_handle import MOVE_PLANES, MovePlaneQuads, ScreenPlaneDrag, plane_axes, plane_quad, pointer_on_plane
 from UI.main.move_ring_layout import move_ring_layout
+from UI.model.document_units import LENGTH_UNITS
 from UI.model.incremental_move import incremented_value
+from UI.model.layout_grid import SNAP_MIN, _nice_spacing
 
 
 # A compact cue, not three competing full circles.
@@ -339,7 +342,33 @@ def projected_ring_angle(cursor, center, first, second):
     return math.degrees(math.atan2(coordinate[1], coordinate[0]))
 
 
+def _extrude_grid_step(plotter, manager, point, field):
+    """Get the current grid spacing in mm, measured along the extrusion normal."""
+    if isinstance(plotter, QtWidgets.QWidget):
+        overlay = plotter.window().findChild(LayoutGridOverlay, options=QtCore.Qt.FindDirectChildrenOnly)
+        if overlay is not None:
+            if (locked := getattr(overlay.state, 'grid_lock_mm', None)) is not None:
+                return locked
+            plan = layout_grid_plan(plotter.renderer, overlay.state, manager, pane=overlay.active_pane())
+            if plan is not None:
+                return plan.step
+
+    # With no visible grid, choose a 1/2/5 division at least six logical
+    # pixels apart at the picked arrow's depth, in the document's units.
+    unit = LENGTH_UNITS.get(getattr(manager, 'document_units', 'mm'), 1.)
+    target = max(SNAP_MIN, 6. * move_gizmo_unit(plotter, point))
+    step = unit * _nice_spacing(target / unit)
+    # Skip divisions the field cannot store exactly in mm (e.g. 0.001 in
+    # would become 0.025 mm and show up as 0.00098425 in).
+    if isinstance(field, QtWidgets.QDoubleSpinBox):
+        while not math.isclose(step, round(step, field.decimals())):
+            step = unit * _nice_spacing(1.5 * step / unit)
+    return step
+
+
 class ExtrudeHandle:
+    _drag_grid = None
+
     def __init__(self, dialog):
         self.dialog = dialog
         self.plotter = dialog.manager.plotter
@@ -456,8 +485,16 @@ class ExtrudeHandle:
         field = self.dialog.second_distance if key == 'opposite' and self.dialog.direction.currentData() == 'two' else self.dialog.distance
         direction = self.normal if key == 'primary' else -self.normal
         point = np.asarray(self.representations[key].GetWorldPosition())
-        cursor = getattr(self, '_pointer_position', None)
-        self.drag_start = (key, tuple(cursor if cursor is not None else cursor_position(self)), field.value(), axis_drag_projection(self.plotter, point, direction))
+        self.drag_start = (key, tuple(cursor_position(self)), field.value(),
+                           axis_drag_projection(self.plotter, point, direction))
+        # Freeze spacing with the projection for this gesture. An explicitly
+        # configured Incremental Move still snaps relative to the entered value.
+        manager = self.dialog.manager
+        increments = getattr(manager, 'move_increments', None)
+        self._drag_grid = None
+        if not (isinstance(increments, dict) and increments.get('enabled')):
+            step = _extrude_grid_step(self.plotter, manager, point, field)
+            self._drag_grid = dict(enabled=True, distance_mm=step)
         if hasattr(self.dialog, 'begin_distance_drag'):
             self.dialog.begin_distance_drag()
             self._pause_background_render()
@@ -466,13 +503,19 @@ class ExtrudeHandle:
         if self.drag_start is None or self.drag_start[0] != key:
             return
         _, cursor, initial, (a, b, length) = self.drag_start
-        position = getattr(self, '_pointer_position', None)
-        delta = projected_axis_delta(cursor, position if position is not None else cursor_position(self), a, b, length)
+        delta = projected_axis_delta(cursor, cursor_position(self), a, b, length)
         field = self.dialog.second_distance if key == 'opposite' and self.dialog.direction.currentData() == 'two' else self.dialog.distance
-        apply_handle_drag(self, field, initial, delta / self.distance_scale())
+        scale = self.distance_scale()
+        if delta and self._drag_grid is not None:
+            # Snap the endpoint from the profile, then convert back to the
+            # whole length for symmetric extrusions. A click keeps exact input.
+            delta = incremented_value(0., initial * scale + delta, self._drag_grid)
+            initial = 0.
+        apply_handle_drag(self, field, initial, delta / scale)
 
     def end_drag(self, *args):
         self.drag_start = None
+        self._drag_grid = None
         for editor in self.value_editors.values():
             editor.set_dragging(False)
         stop_handle_sync(self)

@@ -1,11 +1,15 @@
 """Sketch display and drawing options beside the working plane."""
 from PySide6 import QtCore, QtWidgets
+from shiboken6 import isValid
 import vtk
 
 from UI.main.icons import tool_icon
 from UI.main.operation_panel import viewport_panel_geometry
-from UI.main.inline_spatial_sketch import InlineSpatialSketch
 from UI.main.sketch_comb_controls import SketchCombControls
+from UI.main.sketch_ui_controls import (
+    LineTypeSelector, PaletteCheckBox, PaletteSection, PaletteSpatialSketch, palette_button, section_label,
+)
+from UI.main.sketch_ui_language import translate_choices, translate_controls
 
 
 _ARC_CHOICES = (
@@ -21,6 +25,7 @@ class SketchPalette(QtWidgets.QFrame):
         super().__init__(owner.viewport)
         self.owner = owner
         self.manager = owner.action_manager
+        self.language = None
         self.slice_actor = None
         self.slice_visibility = False
         self.clip = vtk.vtkPlane()
@@ -42,7 +47,7 @@ class SketchPalette(QtWidgets.QFrame):
         self.scroll.setObjectName('sketchPaletteScroll')
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
-        self.scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self.scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
         self.scroll.setFocusPolicy(QtCore.Qt.NoFocus)
         self.scroll.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Ignored)
         layout.addWidget(self.scroll, 1)
@@ -50,26 +55,19 @@ class SketchPalette(QtWidgets.QFrame):
         self.options.setObjectName('sketchPaletteOptions')
         self.scroll.setWidget(self.options)
         form = QtWidgets.QVBoxLayout(self.options)
-        form.setContentsMargins(10, 7, 10, 8)
-        form.setSpacing(3)
-
-        def section(title):
-            label = QtWidgets.QLabel(title)
-            label.setProperty('role', 'sectionTitle')
-            form.addWidget(label)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setSpacing(0)
 
         self.arc_options = QtWidgets.QWidget()
         self.arc_options.setObjectName('sketchArcOptions')
         arc_layout = QtWidgets.QVBoxLayout(self.arc_options)
-        arc_layout.setContentsMargins(0, 0, 0, 0)
+        arc_layout.setContentsMargins(10, 3, 10, 6)
         arc_layout.setSpacing(3)
-        arc_title = QtWidgets.QLabel('Feature Options')
-        arc_title.setProperty('role', 'sectionTitle')
-        arc_layout.addWidget(arc_title)
+        arc_layout.addWidget(section_label('Feature Options'))
         row = QtWidgets.QHBoxLayout()
         row.setSpacing(4)
         arc_layout.addLayout(row)
-        row.addWidget(QtWidgets.QLabel('Arc Type'))
+        row.addWidget(QtWidgets.QLabel('Arc Type'), 1)
         self.arc_buttons = {}
         arc_group = self.arc_group = QtWidgets.QButtonGroup(self.arc_options)
         for key, label in _ARC_CHOICES:
@@ -93,17 +91,14 @@ class SketchPalette(QtWidgets.QFrame):
             arc_group.addButton(button)
             self.arc_buttons[key] = button
             row.addWidget(button)
-        row.addStretch(1)
         form.addWidget(self.arc_options)
         self.arc_options.hide()
         self.blend_options = QtWidgets.QWidget()
         self.blend_options.setObjectName('sketchBlendOptions')
         blend_layout = QtWidgets.QVBoxLayout(self.blend_options)
-        blend_layout.setContentsMargins(0, 0, 0, 0)
+        blend_layout.setContentsMargins(10, 3, 10, 6)
         blend_layout.setSpacing(3)
-        blend_title = QtWidgets.QLabel('Feature Options')
-        blend_title.setProperty('role', 'sectionTitle')
-        blend_layout.addWidget(blend_title)
+        blend_layout.addWidget(section_label('Blend Curve Type'))
         self.blend_mode = QtWidgets.QComboBox()
         self.blend_mode.setAccessibleName('Blend Curve Type')
         for mode, title in (('G1', 'Tangent Blend Curve (G1)'), ('G2', 'Curvature Blend Curve (G2)')):
@@ -112,19 +107,19 @@ class SketchPalette(QtWidgets.QFrame):
         blend_layout.addWidget(self.blend_mode)
         self.finish_blend = QtWidgets.QPushButton('Done')
         self.finish_blend.clicked.connect(lambda: owner.stop_sketch_modifier())
-        blend_layout.addWidget(self.finish_blend, alignment=QtCore.Qt.AlignLeft)
+        blend_layout.addWidget(self.finish_blend, alignment=QtCore.Qt.AlignRight)
         form.addWidget(self.blend_options)
         self.blend_options.hide()
         self.spline_options = QtWidgets.QWidget()
         self.spline_options.setObjectName('sketchSplineOptions')
         spline_layout = QtWidgets.QVBoxLayout(self.spline_options)
-        spline_layout.setContentsMargins(0, 0, 0, 0)
-        spline_title = QtWidgets.QLabel('Feature Options')
-        spline_title.setProperty('role', 'sectionTitle')
-        spline_layout.addWidget(spline_title)
+        spline_layout.setContentsMargins(10, 3, 10, 6)
+        spline_layout.setSpacing(3)
+        spline_layout.addWidget(section_label('Feature Options'))
         degree_row = QtWidgets.QHBoxLayout()
         spline_layout.addLayout(degree_row)
         label = self.spline_degree_label = QtWidgets.QLabel('Spline Degree')
+        label.setWordWrap(True)
         self.spline_degree = QtWidgets.QComboBox()
         self.spline_degree.setAccessibleName('Spline Degree')
         label.setBuddy(self.spline_degree)
@@ -136,95 +131,79 @@ class SketchPalette(QtWidgets.QFrame):
         form.addWidget(self.spline_options)
         self.spline_options.hide()
         self.curvature_comb = SketchCombControls(owner)
+        self.curvature_comb.layout().setContentsMargins(12, 3, 10, 6)
+        self.curvature_comb.options.layout().setRowWrapPolicy(QtWidgets.QFormLayout.WrapLongRows)
         form.addWidget(self.curvature_comb)
 
-        section('Options')
-        self.spatial_editor = InlineSpatialSketch(owner)
-        form.addWidget(self.spatial_editor)
-        self.linetype = QtWidgets.QComboBox()
-        self.linetype.setAccessibleName('Sketch line type')
-        for title, key in (('Normal', 'standard'), ('Construction', 'construction'),
-                           ('Centerline', 'centerline')):
-            self.linetype.addItem(title, key)
+        self.drawing = PaletteSection('Options')
+        form.addWidget(self.drawing)
+        self.linetype = LineTypeSelector()
         self.linetype.currentIndexChanged.connect(self.change_linetype)
-        type_row = QtWidgets.QHBoxLayout()
-        type_label = QtWidgets.QLabel('Linetype')
-        type_label.setBuddy(self.linetype)
-        type_row.addWidget(type_label)
-        type_row.addWidget(self.linetype, 1)
-        type_row.setSpacing(8)
-        form.addLayout(type_row)
+        type_row = self.type_row = QtWidgets.QFormLayout()
+        type_row.setRowWrapPolicy(QtWidgets.QFormLayout.WrapLongRows)
+        type_row.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
+        type_row.setLabelAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
+        type_row.setHorizontalSpacing(8)
+        type_row.addRow('Linetype', self.linetype)
+        self.drawing.rows.addLayout(type_row)
         self.flags = {}
 
-        def toggle(key, label, callback):
-            control = QtWidgets.QCheckBox(label)
+        def toggle(key, label, callback, rows, *position):
+            control = PaletteCheckBox(label)
             control.toggled.connect(callback)
             self.flags[key] = control
-            form.addWidget(control)
+            rows.addWidget(control, *position)
 
-        align = QtWidgets.QPushButton('Look at sketch plane')
-        align.setToolTip('Look directly at the active sketch plane')
-        align.clicked.connect(lambda: self.manager.align_camera_to_normal(self.manager.active_normal))
-        form.addWidget(align, alignment=QtCore.Qt.AlignLeft)
-        toggle('grid_visible', 'Sketch Grid', self.manager.set_grid_visible)
-        toggle('snap_to_grid', 'Snap', lambda value: setattr(self.manager, 'snap_to_grid', value))
-        self.flags['snap_to_grid'].setToolTip('Snap to the sketch grid')
-        toggle('slice', 'Slice', self.set_slice)
+        self.align = palette_button('Look at sketch plane', 'nav_look', 'Look directly at the active sketch plane',
+                                    lambda: self.manager.align_camera_to_normal(self.manager.active_normal))
+        self.drawing.rows.addWidget(self.align)
+        toggle('snap_to_points', 'Points and intersections',
+               lambda value: setattr(self.manager, 'snap_to_points', value), self.drawing.rows)
+        self.flags['snap_to_points'].setAccessibleName('Snap to points and intersections')
+        self.flags['snap_to_points'].setToolTip('Snap to points and intersections')
+        toggle('slice', 'Slice', self.set_slice, self.drawing.rows)
         self.flags['slice'].setToolTip('Temporarily clip the model at the active sketch plane')
-        section('Display')
-        for key, label in (('profiles', 'Show Profile'), ('points', 'Show Points'), ('dimensions', 'Show Dimensions'),
-                           ('constraints', 'Show Constraints'), ('construction', 'Show Construction Geometry'),
-                           ('projected', 'Show Projected Geometry')):
-            toggle(key, label, lambda value, key=key: self.set_display(key, value))
+        self.spatial_editor = PaletteSpatialSketch(owner)
+        self.drawing.rows.addWidget(self.spatial_editor)
 
-        find_free = QtWidgets.QPushButton('Find under-constrained geometry')
-        find_free.setToolTip('Highlight visible sketch geometry that can still change')
-        find_free.clicked.connect(lambda: self.manager.find_underconstrained_sketch_geometry())
-        form.addWidget(find_free, alignment=QtCore.Qt.AlignLeft)
+        self.display = PaletteSection('Display')
+        form.addWidget(self.display)
+        checks = QtWidgets.QGridLayout()
+        checks.setHorizontalSpacing(8)
+        checks.setVerticalSpacing(1)
+        checks.setColumnStretch(0, 1)
+        checks.setColumnStretch(1, 1)
+        self.display.rows.addLayout(checks)
+        for key, label, row, column, span in (
+                ('profiles', 'Profiles', 0, 0, 1), ('points', 'Points', 0, 1, 1),
+                ('dimensions', 'Dimensions', 1, 0, 1), ('constraints', 'Constraints', 1, 1, 1),
+                ('construction', 'Construction geometry', 2, 0, 2), ('projected', 'Projected geometry', 3, 0, 2)):
+            toggle(key, label, lambda value, key=key: self.set_display(key, value), checks, row, column, 1, span)
 
-        freedom = QtWidgets.QPushButton('Inspect Sketch Freedom…')
-        freedom.setToolTip('Show local directions of free points and circles without changing the sketch')
-        freedom.clicked.connect(lambda: owner.start_sketch_freedom_inspection())
-        form.addWidget(freedom, alignment=QtCore.Qt.AlignLeft)
+        self.constraints = PaletteSection('Constraints')
+        form.addWidget(self.constraints)
+        self.constraint_hint = QtWidgets.QLabel('Finish the active tool to review constraints.')
+        self.constraint_hint.setWordWrap(True)
+        self.constraint_hint.hide()
+        self.constraints.rows.addWidget(self.constraint_hint)
+        self.constraint_buttons = {
+            'find': palette_button('Find free geometry', 'inspect',
+                                   'Highlight visible sketch geometry that can still change',
+                                   lambda: self.manager.find_underconstrained_sketch_geometry()),
+            'freedom': palette_button('Degrees of freedom…', 'move',
+                                      'Show local directions of free points and circles without changing the sketch',
+                                      lambda: owner.start_sketch_freedom_inspection()),
+            'auto': palette_button('AutoConstrain…', 'constraint_coincident',
+                                   'Review possible geometry constraints and driving dimensions for the selection',
+                                   lambda: owner.start_sketch_relation_review()),
+            'datum': palette_button('AutoConstrain From Datum…', 'dimension',
+                                    'Review driving dimensions from one selected point to the other selected points',
+                                    lambda: owner.start_sketch_relation_review(datum=True)),
+        }
+        for button in self.constraint_buttons.values():
+            self.constraints.rows.addWidget(button)
 
-        auto = QtWidgets.QPushButton('AutoConstrain…')
-        auto.setToolTip('Review possible geometry constraints and driving dimensions for the selection')
-        auto.clicked.connect(lambda: owner.start_sketch_relation_review())
-        form.addWidget(auto, alignment=QtCore.Qt.AlignLeft)
-
-        datum = QtWidgets.QPushButton('AutoConstrain From Datum…')
-        datum.setToolTip('Review driving dimensions from one selected point to the other selected points')
-        datum.clicked.connect(lambda: owner.start_sketch_relation_review(datum=True))
-        form.addWidget(datum, alignment=QtCore.Qt.AlignLeft)
-
-        self.grid_title = QtWidgets.QToolButton()
-        self.grid_title.setObjectName('sketchPaletteDisclosure')
-        self.grid_title.setText('Grid and snapping')
-        self.grid_title.setCheckable(True)
-        self.grid_title.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
-        self.grid_title.setArrowType(QtCore.Qt.RightArrow)
-        form.addWidget(self.grid_title)
-        self.grid_options = QtWidgets.QWidget()
-        form.addWidget(self.grid_options)
         form.addStretch()
-        grid_form = QtWidgets.QVBoxLayout(self.grid_options)
-        grid_form.setContentsMargins(4, 0, 0, 0)
-        grid_form.setSpacing(2)
-        points = QtWidgets.QCheckBox('Snap to points and intersections')
-        points.toggled.connect(lambda value: setattr(self.manager, 'snap_to_points', value))
-        self.flags['snap_to_points'] = points
-        grid_form.addWidget(points)
-        self.grid_spacing = QtWidgets.QDoubleSpinBox()
-        self.grid_spacing.setRange(.001, 1.e6)
-        self.grid_spacing.setDecimals(4)
-        self.grid_spacing.setAccessibleName('Sketch grid spacing')
-        self.grid_spacing.setPrefix('Grid step ')
-        self.grid_spacing.setSuffix(' mm')
-        self.grid_spacing.setKeyboardTracking(False)
-        self.grid_spacing.valueChanged.connect(getattr(owner, "set_sketch_grid_step", self.manager.set_grid_step))
-        grid_form.addWidget(self.grid_spacing)
-        self.grid_title.toggled.connect(self.toggle_grid_options)
-        self.grid_options.hide()
 
         footer = QtWidgets.QFrame()
         footer.setObjectName('sketchPaletteFooter')
@@ -237,10 +216,33 @@ class SketchPalette(QtWidgets.QFrame):
         layout.addWidget(footer)
         self.footer = footer
         self.title.toggled.connect(self.reposition)
+        self.obstacles = {}
+        for key, name in (('browser', 'browser_panel'), ('navigation', 'navigation')):
+            sibling = getattr(owner, name, None)
+            if isinstance(sibling, QtWidgets.QWidget):
+                self.obstacles[key] = sibling
+                sibling.installEventFilter(self)
+        self._bind_language()
         self.options.installEventFilter(self)
         owner.viewport.installEventFilter(self)
         owner.plotter.installEventFilter(self)
         self.hide()
+
+    def _bind_language(self):
+        # The workspace constructs the viewport before creating ShellLanguage.
+        language = getattr(self.owner, 'shell_language', None)
+        if language is not None and language is not self.language:
+            self.language = language
+            if hasattr(language, 'changed'):
+                language.changed.connect(self._translate)
+            self._translate()
+
+    def _translate(self):
+        translate_controls(self, self.language)
+        translate_choices(self.linetype, self.language)
+        translate_choices(self.blend_mode, self.language)
+        self.spatial_editor.translate_options()
+        self.reposition()
 
     def eventFilter(self, watched, event):
         if (watched is self.owner.plotter and event.type() == QtCore.QEvent.MouseButtonDblClick
@@ -258,16 +260,11 @@ class SketchPalette(QtWidgets.QFrame):
             return True
         viewport_moved = watched is self.owner.viewport and event_type in (QtCore.QEvent.Resize, QtCore.QEvent.Show)
         options_changed = watched is self.options and event_type == QtCore.QEvent.LayoutRequest
-        if viewport_moved or options_changed:
+        sibling_moved = watched in self.obstacles.values() and event_type in (
+            QtCore.QEvent.Resize, QtCore.QEvent.Move, QtCore.QEvent.Show, QtCore.QEvent.Hide)
+        if viewport_moved or options_changed or sibling_moved:
             self.reposition()
         return super().eventFilter(watched, event)
-
-    def toggle_grid_options(self, expanded):
-        self.grid_title.setArrowType(QtCore.Qt.DownArrow if expanded else QtCore.Qt.RightArrow)
-        self.grid_options.setVisible(expanded)
-        self.reposition()
-        if expanded:
-            self.scroll.ensureWidgetVisible(self.grid_spacing, 0, 5)
 
     def reposition(self):
         owner = self.owner
@@ -292,17 +289,29 @@ class SketchPalette(QtWidgets.QFrame):
         if expanded:
             chrome += self.footer.sizeHint().height()
             bar_width = self.scroll.verticalScrollBar().sizeHint().width()
-            preferred = max(264, self.options.sizeHint().width() + bar_width + 2,
+            preferred = max(244, self.options.minimumSizeHint().width() + bar_width + 4,
                             self.footer.minimumSizeHint().width() + 2)
-            minimum = max(240, self.footer.minimumSizeHint().width() + 2)
-            desired = chrome + self.options.sizeHint().height() + 4
+            if self.drawing.title.isChecked():
+                # Keep the normal line selector on one row at common text
+                # sizes. Larger fonts may wrap above the field instead.
+                form = self.type_row
+                margins = self.drawing.rows.contentsMargins()
+                row = (form.labelForField(self.linetype).sizeHint().width() + form.horizontalSpacing()
+                       + self.linetype.minimumSizeHint().width() + margins.left() + margins.right())
+                preferred = max(preferred, min(280, row + bar_width + 4))
+            minimum = max(220, self.footer.minimumSizeHint().width() + 2)
+            width = min(preferred, owner.viewport.width() - 24) - bar_width - 4
+            height = self.options.heightForWidth(max(1, width))
+            desired = chrome + (height if height > 0 else self.options.sizeHint().height()) + 4
         else:
             preferred = self.title.sizeHint().width() + 12
             minimum = preferred
             desired = chrome
         geometry = viewport_panel_geometry(
             owner.viewport, nav_size, preferred, desired, minimum, chrome,
-            min(desired, chrome + 3 * max(24, self.fontMetrics().height() + 8)))
+            min(desired, chrome + 3 * max(24, self.fontMetrics().height() + 8)),
+            **{name: widget.geometry() for name, widget in self.obstacles.items()
+               if isValid(widget) and not widget.isHidden()})
         if self.geometry() != geometry:
             self.setGeometry(geometry)
         self.show()
@@ -356,10 +365,7 @@ class SketchPalette(QtWidgets.QFrame):
         session = self.active_blend()
         self.blend_options.setVisible(session is not None)
         if session is not None:
-            translate = getattr(getattr(self.owner, 'shell_language', None), 'text', lambda text: text)
             with QtCore.QSignalBlocker(self.blend_mode):
-                self.blend_mode.setItemText(0, translate('Tangent Blend Curve (G1)'))
-                self.blend_mode.setItemText(1, translate('Curvature Blend Curve (G2)'))
                 self.blend_mode.setCurrentIndex(self.blend_mode.findData(session.continuity))
 
     def control_spline_tool(self):
@@ -419,6 +425,9 @@ class SketchPalette(QtWidgets.QFrame):
             self.spline_degree.setCurrentIndex(self.spline_degree.findData(degree))
 
     def refresh(self):
+        self._bind_language()
+        context = (self.arc_options, self.blend_options, self.spline_options, self.curvature_comb)
+        hidden = [group for group in context if group.isHidden()]
         self.refresh_arc_options()
         self.refresh_blend_options()
         self.refresh_spline_options()
@@ -438,13 +447,15 @@ class SketchPalette(QtWidgets.QFrame):
         with QtCore.QSignalBlocker(self.linetype):
             line_kind = 'construction' if self.manager.construction_mode else 'centerline' if self.manager.centerline_mode else 'standard'
             self.linetype.setCurrentIndex(self.linetype.findData(line_kind))
-        locked = getattr(getattr(self.owner, 'view_controls', None), 'grid_lock_mm', None) is not None
-        self.grid_spacing.setEnabled(not locked)
-        if not self.grid_spacing.hasFocus() or locked:
-            with QtCore.QSignalBlocker(self.grid_spacing):
-                self.grid_spacing.setValue(self.manager.grid_step)
         self.spatial_editor.refresh()
+        can_select = (self.manager.sketch_modifier is None and self.manager.scene_selection_enabled())
+        can_review = can_select and self.manager.active_tool is None
+        for key, button in self.constraint_buttons.items():
+            button.setEnabled(can_select if key == 'find' else can_review)
+        self.constraint_hint.setVisible(not can_review)
         self.reposition()
+        if any(not group.isHidden() for group in hidden):
+            self.scroll.verticalScrollBar().setValue(0)
 
     def set_display(self, key, visible):
         self.manager.set_sketch_display(key, visible)

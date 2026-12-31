@@ -86,6 +86,11 @@ def render_project_thumb(path):
         offset = len(points)
         points = [*points, *mesh_points]
         faces = [*faces, *((a + offset, b + offset, c + offset) for a, b, c in mesh_faces)]
+    return render_triangle_thumb(points, faces)
+
+
+def render_triangle_thumb(points, faces):
+    """Draw a small, transparent CAD preview from a tessellated shape."""
     if not points or not faces:
         return QtGui.QImage()
 

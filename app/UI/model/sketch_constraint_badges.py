@@ -112,7 +112,6 @@ class ConstraintBadges:
         strokes = tuple(tuple((x * BADGE_SIZE / 18, y * BADGE_SIZE / 18) for x, y in path)
                               for path in SYMBOLS[_glyph(kind)])
         glyph = _actor(strokes, scale, anchor, offset)
-        glyph.GetProperty().SetLineWidth(max(1., 1.15 * scale))
         self.labels[index] = glyph, anchor, slot
         self.backgrounds[index] = tile, scale
         self.style(index, selected=selected)
@@ -129,10 +128,11 @@ class ConstraintBadges:
         light = _light_canvas(self.plotter.renderer)
         tile = self.backgrounds[index][0].GetProperty()
         glyph = self.labels[index][0].GetProperty()
+        glyph.SetLineWidth((1.9 if selected else 1.5 if hover else 1.15) * self.backgrounds[index][1])
         if selected:
-            tile.SetColor(.68, .84, .93) if light else tile.SetColor(.18, .35, .50)
-            tile.SetOpacity(.9)
-            glyph.SetColor(.18, .27, .33) if light else glyph.SetColor(.92, .97, 1.)
+            tile.SetColor(.08, .40, .72)
+            tile.SetOpacity(1.)
+            glyph.SetColor(1., 1., 1.)
         elif hover:
             tile.SetColor(.84, .88, .91) if light else tile.SetColor(.30, .39, .48)
             tile.SetOpacity(.9)
@@ -156,11 +156,17 @@ class ConstraintBadges:
     def hit(self, cursor):
         point = QtCore.QPointF(*cursor)
         radius = 2 * self.scale() if self.labels else 0
+        nearby = None
         for index in reversed(self.labels):
             rectangle = self.bounds(index)
-            if rectangle is not None and rectangle.adjusted(-radius, -radius, radius, radius).contains(point):
+            if rectangle is None:
+                continue
+            if rectangle.contains(point):
                 return index
-        return None
+            # Padding on a neighbouring badge must not steal an actual hit.
+            if nearby is None and rectangle.adjusted(-radius, -radius, radius, radius).contains(point):
+                nearby = index
+        return nearby
 
     def close(self):
         for props in (self.labels, self.backgrounds):

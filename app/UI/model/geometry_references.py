@@ -254,6 +254,8 @@ def resolve_reference(reference, shape, feature_id, tolerance=0.05, body_names=N
             raise ValueError('Invalid body-local geometry reference.')
         scope = lookup.body_scope(matches[0], reference.get('body_frame') is True)
         local_shape = scope.shape
+        if kind == 'face' and reference.get('exact_center') is True:
+            tolerance = min(tolerance, 1.e-7)
         try:
             index = resolve_reference(local, local_shape, feature_id, tolerance,
                                       allow_topology=reference.get('track_survivors') is True, _lookup=scope)

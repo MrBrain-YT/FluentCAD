@@ -15,6 +15,7 @@ from UI.main.feature_editor import FeatureEditor
 from UI.main.model_browser import ModelBrowser
 from UI.model.ActionManager import ActionManager
 from UI.model.feature_graph import Feature, FeatureGraph
+from UI.model.history_marker import document_model
 
 
 class TimelineRollbackEditTest(unittest.TestCase):
@@ -92,6 +93,10 @@ class TimelineRollbackEditTest(unittest.TestCase):
         dialog.fields[('dimensions', 0)][0].setText('4')
         dialog.accept()
         self.assertIsNone(owner.timeline_preview)
+        self.assertEqual(owner.timeline_widget.marker_row, 2)
+        self.assertEqual([f.id for f in manager.parametric_graph.features], ids[:2])
+        self.assertAlmostEqual(manager.current_part.volume, 4 * 3 * 4)
+        owner.step_timeline('last')
         self.assertEqual(owner.timeline_widget.marker_row, 3)
         self.assertEqual([f.id for f in manager.parametric_graph.features], ids)
         self.assertEqual(manager.parametric_graph.latest_solid_id, final.id)
@@ -139,13 +144,18 @@ class TimelineRollbackEditTest(unittest.TestCase):
         self.assertIsNone(owner.timeline_preview)
         self.assertNotIn('history_sketch_reference', manager.plotter.actors)
         self.assertEqual(manager.parametric_graph.features[2].id, sketch_id)
-        self.assertEqual(manager.parametric_graph.features[-1].id, final.id)
-        self.assertAlmostEqual(manager.current_part.volume, original_volume)
+        self.assertEqual(owner.timeline_widget.marker_row, 3)
+        self.assertEqual(document_model(manager)[1].features[-1].id, final.id)
+        self.assertAlmostEqual(manager.current_part.volume, graph.results[base.id].volume)
         self.assertEqual(len(manager.graph_undo), 1)
         self.assertTrue(manager.undo_solid())
-        self.assertEqual(manager.parametric_graph.to_data(), original)
+        self.assertEqual(owner.timeline_widget.marker_row, 1)
+        self.assertEqual(document_model(manager)[1].to_data(), original)
         self.assertTrue(manager.redo_solid())
+        self.assertEqual(owner.timeline_widget.marker_row, 3)
         self.assertEqual(manager.parametric_graph.features[2].id, sketch_id)
+        owner.step_timeline('last')
+        self.assertAlmostEqual(manager.current_part.volume, original_volume)
 
     def test_cancel_inserted_sketch_restores_history_marker_without_history_change(self):
         owner, base, _ = self.layout()
@@ -209,6 +219,8 @@ class TimelineRollbackEditTest(unittest.TestCase):
         owner.finish_current_sketch()
         self.assertFalse(manager.sketch_editing)
         self.assertEqual(manager.parametric_graph.features[2].id, sketch_id)
+        self.assertEqual(owner.timeline_widget.marker_row, 3)
+        owner.step_timeline('last')
         self.assertEqual(manager.parametric_graph.features[-1].id, final.id)
         self.assertAlmostEqual(manager.current_part.volume, volume)
         rebuilt = FeatureGraph.from_data(manager.parametric_graph.to_data())

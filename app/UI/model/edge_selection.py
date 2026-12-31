@@ -54,9 +54,17 @@ def nearest_screen_edge(edges, candidate_indices, cursor, project, tolerance=12.
     return nearest_screen_polyline(lines, cursor, tolerance)
 
 
-def nearest_screen_polyline(lines, cursor, tolerance):
+def nearest_screen_polyline(lines, cursor, tolerance, *, allow_face=False):
+    """Keep the middle of narrow faces accessible between projected edges.
+
+    In automatic picking the two nearest distances approximate the visible
+    width of a strip, including curved rims. Give each rail at most a quarter
+    of that width, with a one-pixel minimum for a direct hit. Edge-only tools
+    keep their normal pick aperture.
+    """
     cursor = np.asarray(cursor, dtype=float)
     best_index, best_distance = None, float(tolerance)
+    second = float('inf')
     for index, points in lines:
         projected = np.asarray(points, dtype=float)
         if not np.isfinite(projected).all():
@@ -69,7 +77,13 @@ def nearest_screen_polyline(lines, cursor, tolerance):
         distances = np.linalg.norm(start + fractions[:, None] * delta - cursor, axis=1)
         distance = float(np.min(distances))
         if distance < best_distance:
+            if best_index is not None:
+                second = best_distance
             best_index, best_distance = index, distance
+        elif distance < second:
+            second = distance
+    if allow_face and best_distance > 1. and 3. * best_distance > second:
+        return None
     return best_index
 
 

@@ -4,24 +4,28 @@ from pathlib import Path
 
 from PySide6 import QtGui, QtWidgets
 
+from UI.main.action_colors import DialogActions
 from UI.main.workspace_controls import set_chrome_glyph
 
 
+CONTROLS = (Path(__file__).resolve().parents[1] / 'images' / 'controls').as_posix()
+
+
 LIGHT = {
-    'window': '#e4e4e4', 'panel': '#f4f4f4', 'well': '#eaeaea', 'field': '#ffffff',
-    'text': '#303030', 'muted': '#545454', 'border': '#c6c6c6', 'accent': '#254f71',
-    'selection': '#245980', 'hover': '#e1edf6', 'error': '#962d29',
-    'tool_selection': '#d4eafa', 'tool_border': '#397aa6',
-    'finish_text': '#ffffff', 'finish_background': '#175a90',
-    'canvas': '#f7f7f7', 'canvas_top': '#ffffff',
+    'window': '#e6eaf0', 'panel': '#f8fafc', 'well': '#edf1f5', 'field': '#ffffff',
+    'text': '#202b36', 'muted': '#4c5c6e', 'border': '#c1ccd6', 'accent': '#075fa5',
+    'selection': '#0768b2', 'hover': '#e0edfa', 'error': '#a52a27',
+    'tool_selection': '#d6eafb', 'tool_border': '#3885bc',
+    'finish_text': '#ffffff', 'finish_background': '#14704b', 'finish_hover': '#0e5e3d',
+    'canvas': '#e7edf3', 'canvas_top': '#ffffff',
 }
 DARK = {
-    'window': '#1a2330', 'panel': '#232e3c', 'well': '#303e4e', 'field': '#151e2a',
-    'text': '#f1f4f7', 'muted': '#b9c8d7', 'border': '#546881', 'accent': '#ffc789',
-    'selection': '#2b5c82', 'hover': '#3a4c62', 'error': '#ffaaa1',
-    'tool_selection': '#2a4d6c', 'tool_border': '#77b9e8',
-    'finish_text': '#ffffff', 'finish_background': '#245d88',
-    'canvas': '#253345', 'canvas_top': '#42566b',
+    'window': '#19222e', 'panel': '#232f3d', 'well': '#304051', 'field': '#161f2b',
+    'text': '#dce5ef', 'muted': '#b0c1d3', 'border': '#4b5e73', 'accent': '#83bdeb',
+    'selection': '#14649f', 'hover': '#364c62', 'error': '#ffaaa1',
+    'tool_selection': '#234c6c', 'tool_border': '#77b9e8',
+    'finish_text': '#ffffff', 'finish_background': '#12734b', 'finish_hover': '#0f6242',
+    'canvas': '#192634', 'canvas_top': '#2f3e50',
 }
 
 
@@ -61,11 +65,12 @@ def apply_theme(window, dark, high_contrast=False):
         font = QtWidgets.QApplication.font()
         font.setFamily(family)
         QtWidgets.QApplication.setFont(font)
+    dark = dark or high_contrast
     c = DARK if dark else LIGHT
     if high_contrast:
         c = {**c, 'text': '#ffffff', 'muted': '#ebf1f5', 'border': '#a0b7cb', 'tool_border': '#ffdf74'}
     palette = theme_palette(c)
-    constraint_hover = c['hover'] if dark else '#dcdcdc'
+    constraint_hover = c['hover']
     constraint_caption = '#1676a5' if dark else '#1099cf'
     QtWidgets.QApplication.setPalette(palette)
     window.setStyleSheet(f'''
@@ -87,8 +92,14 @@ def apply_theme(window, dark, high_contrast=False):
             border-radius: 2px; min-width: 20px; min-height: 22px; padding: 1px 3px;
             qproperty-iconSize: 17px 17px;
         }}
-        QToolButton#fileMenuButton {{ padding-right: 9px; }}
-        QToolButton#fileMenuButton::menu-indicator {{ subcontrol-position: right center; }}
+        QFrame#applicationBar QToolButton#fileMenuButton,
+        QFrame#applicationBar QToolButton#toolsMenuButton {{ padding-left: 0; padding-right: 10px; }}
+        QToolButton#fileMenuButton::menu-indicator, QToolButton#toolsMenuButton::menu-indicator {{
+            subcontrol-position: right center;
+        }}
+        QFrame#applicationBar QToolButton[chrome="true"]:pressed {{
+            background: {c['tool_selection']}; border-color: {c['tool_border']};
+        }}
         QFrame#applicationBar QToolButton#newDocumentButton {{
             border-left: 1px solid {c['border']}; border-right: 1px solid {c['border']};
             border-radius: 0;
@@ -98,8 +109,11 @@ def apply_theme(window, dark, high_contrast=False):
             border-bottom: 2px solid transparent;
             min-width: 52px; padding: 4px 7px;
         }}
+        QTabBar#documentTabs::tab:hover:!selected, QTabBar#workspaceTabs::tab:hover:!selected {{
+            color: {c['accent']}; background: {c['hover']};
+        }}
         QTabBar#documentTabs::tab:selected {{
-            color: {c['text']}; background: {c['panel']}; border-bottom-color: {c['panel']};
+            color: {c['text']}; background: {c['panel']}; border-bottom-color: {c['accent']};
         }}
         QToolButton#documentTabClose {{
             background: transparent; border: 1px solid transparent; border-radius: 3px; padding: 0;
@@ -111,7 +125,7 @@ def apply_theme(window, dark, high_contrast=False):
             border-bottom: 3px solid transparent; font-weight: 500;
         }}
         QTabBar#workspaceTabs::tab:selected {{
-            color: {c['text']}; border-bottom-color: {c['text']}; font-weight: 700;
+            color: {c['accent']}; border-bottom-color: {c['accent']}; font-weight: 600;
         }}
         QToolButton#workspaceName {{
             color: {c['text']}; background: {c['well']}; border: 1px solid {c['border']};
@@ -159,25 +173,20 @@ def apply_theme(window, dark, high_contrast=False):
         QToolButton[constraintRibbon="true"] {{ border-radius: 1px; padding: 1px; }}
         QFrame#ribbonDropIndicator {{ background: {c['tool_border']}; border-radius: 1px; }}
         QToolButton#finishSketch {{ color: {c['finish_text']}; background: {c['finish_background']};
-            border: 1px solid {c['tool_border']}; padding: 3px 8px; border-radius: 3px; margin-right: 5px;
+            border: 1px solid {c['finish_background']}; padding: 3px 8px; border-radius: 3px; margin-right: 5px;
             font-weight: 600; }}
-        QToolButton#finishSketch:hover {{ background: {c['selection']}; }}
+        QToolButton#finishSketch:hover {{ background: {c['finish_hover']}; }}
         QToolButton#finishSketch:focus {{ border: 1px solid {c['finish_text']}; }}
         QMenu, QComboBox QAbstractItemView {{ background: {c['field']}; color: {c['text']}; border: 1px solid {c['border']}; }}
-        QMenu {{ padding: 4px; }}
-        QMenu::item {{ padding: 6px 24px 6px 10px; }}
-        QMenu#ribbonCommandMenu {{ menu-scrollable: 1; }}
-        QMenu#ribbonCommandMenu::item {{ padding: 3px 46px 3px 9px; }}
-        QMenu::item:selected, QListWidget::item:selected, QTreeWidget::item:selected {{
+        QMenu {{ padding: 1px; menu-scrollable: 1; }}
+        QMenu::item {{ padding: 2px 25px 2px 4px; min-height: 16px; border-radius: 3px; }}
+        QMenu::item:disabled {{ color: {c['muted']}; }}
+        QMenu::separator {{ height: 1px; margin: 2px 3px; background: {c['border']}; }}
+        QMenu::item:selected:enabled {{ background: {c['tool_selection']}; color: {c['text']}; }}
+        QListWidget::item:selected, QTreeWidget::item:selected {{
             background: {c['selection']}; color: #ffffff;
         }}
-        QMenu#constraintCommandMenu {{
-            background: {c['field']}; padding: 1px; border: 1px solid {c['border']};
-            menu-scrollable: 1;
-        }}
-        QMenu#constraintCommandMenu::item {{ padding: 2px 25px 2px 4px; min-height: 16px; }}
         QMenu#constraintCommandMenu::item:selected {{ background: {constraint_hover}; color: {c['text']}; }}
-        QMenu#constraintCommandMenu::separator {{ height: 1px; margin: 2px 3px; background: {c['border']}; }}
         QFrame#sceneValueEditor {{
             background: {c['panel']}; border: 1px solid {c['border']};
         }}
@@ -214,7 +223,7 @@ def apply_theme(window, dark, high_contrast=False):
         QScrollArea#markingContext {{ border: 1px solid {c['border']}; background: {c['panel']}; }}
         QToolButton#markingContextItem {{
             color: {c['text']}; background: {c['panel']}; border: 1px solid transparent;
-            border-radius: 2px; padding: 3px 6px; text-align: left; min-width: 0; min-height: 18px;
+            border-radius: 2px; padding: 1px 4px; text-align: left; min-width: 0; min-height: 16px;
         }}
         QToolButton#markingContextItem::menu-indicator {{ image: none; }}
         QToolButton#markingCommand:hover, QToolButton#markingCommand[pointerSector="true"],
@@ -266,17 +275,38 @@ def apply_theme(window, dark, high_contrast=False):
             text-align: left; padding: 4px 8px; font-weight: 600; }}
         QToolButton#operationTitle:hover, QToolButton#sketchPaletteTitle:hover {{ background: {c['hover']}; }}
         QWidget#operationContent, #operationPanel QScrollArea, #operationPanel QDialog {{ background: {c['panel']}; }}
+        QDialog {{ background: {c['panel']}; color: {c['text']}; }}
         QLineEdit, QAbstractSpinBox, QComboBox, QPlainTextEdit {{
-            background: {c['field']}; color: {c['text']}; border: 1px solid {c['border']}; padding: 2px;
+            background: {c['field']}; color: {c['text']}; border: 1px solid {c['border']};
+            border-radius: 3px; padding: 2px 4px;
             selection-background-color: {c['selection']}; selection-color: #ffffff;
         }}
+        QComboBox QLineEdit, QAbstractSpinBox QLineEdit {{ border: 0; padding: 0; background: transparent; }}
+        QComboBox::drop-down {{
+            subcontrol-origin: border; subcontrol-position: center right; width: 21px; border: 0;
+        }}
+        QComboBox::down-arrow {{ image: url("{CONTROLS}/down.svg"); width: 10px; height: 6px; }}
+        QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {{
+            subcontrol-origin: border; width: 18px; border: 1px solid transparent;
+        }}
+        QAbstractSpinBox::up-button {{ subcontrol-position: top right; }}
+        QAbstractSpinBox::down-button {{ subcontrol-position: bottom right; }}
+        QAbstractSpinBox::up-arrow {{ image: url("{CONTROLS}/up.svg"); width: 8px; height: 5px; }}
+        QAbstractSpinBox::down-arrow {{ image: url("{CONTROLS}/down.svg"); width: 8px; height: 5px; }}
+        QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover {{
+            background: {c['hover']}; border-radius: 2px;
+        }}
+        QComboBox QAbstractItemView {{ selection-color: #ffffff; selection-background-color: {c['selection']}; }}
+        QLineEdit:hover, QAbstractSpinBox:hover, QComboBox:hover {{ border-color: {c['tool_border']}; }}
         QLineEdit:focus, QAbstractSpinBox:focus, QComboBox:focus, QPlainTextEdit:focus {{ border-color: {c['accent']}; }}
-        QLineEdit:disabled, QAbstractSpinBox:disabled, QComboBox:disabled, QMenu::item:disabled {{
+        QLineEdit:disabled, QAbstractSpinBox:disabled, QComboBox:disabled {{
             color: {c['muted']}; background: {c['well']};
         }}
-        QPushButton {{ background: {c['well']}; color: {c['text']}; border: 1px solid {c['border']}; padding: 3px 10px; }}
-        QPushButton:hover {{ background: {c['hover']}; border-color: {c['accent']}; }}
-        QPushButton:disabled {{ color: {c['muted']}; }}
+        QPushButton {{ background: {c['well']}; color: {c['text']}; border: 1px solid {c['border']};
+            border-radius: 3px; padding: 3px 10px; }}
+        QPushButton:hover, QPushButton:focus {{ background: {c['hover']}; border-color: {c['accent']}; }}
+        QPushButton:pressed, QPushButton:checked {{ background: {c['tool_selection']}; border-color: {c['tool_border']}; }}
+        QPushButton:disabled {{ background: {c['panel']}; color: {c['muted']}; }}
         QLabel[role="error"] {{ color: {c['error']}; }}
         QLabel#sceneValueGrip {{ color: {c['muted']}; }}
         QFrame#modelBrowserPanel {{ background: {c['panel']}; border: 1px solid {c['border']}; }}
@@ -302,6 +332,7 @@ def apply_theme(window, dark, high_contrast=False):
             border-radius: 2px; min-width: 17px; min-height: 20px; padding: 1px;
         }}
         QFrame#projectDataPanel {{ background: {c['panel']}; border-right: 1px solid {c['border']}; }}
+        QScrollArea#projectDataScroll, QWidget#projectDataContent {{ background: {c['panel']}; border: 0; }}
         QFrame#projectDataResizeGrip {{ background: transparent; }}
         QFrame#projectDataResizeGrip:hover {{ background: {c['hover']}; border-right: 2px solid {c['border']}; }}
         QLabel#projectDataHeading {{ font-size: 15px; font-weight: 600; }}
@@ -319,10 +350,11 @@ def apply_theme(window, dark, high_contrast=False):
         QListWidget#solidTimeline::item:hover:!selected {{ background: {c['hover']}; }}
         QSplitter::handle {{ background: {c['border']}; width: 3px; }}
         QStatusBar {{ background: {c['window']}; color: {c['text']}; }}
-        QToolTip {{ background: {c['well']}; color: {c['text']}; border: 1px solid {c['border']}; }}
+        QToolTip {{ background: {c['field']}; color: {c['text']}; border: 1px solid {c['border']}; padding: 4px 6px; }}
         QFrame[role="ribbonSeparator"] {{ color: {c['border']}; background: {c['border']}; max-width: 1px; }}
     ''')
     window.setPalette(palette)
+    DialogActions.install(c)
 
     for button in window.findChildren(QtWidgets.QToolButton):
         glyph = button.property('chromeGlyph')

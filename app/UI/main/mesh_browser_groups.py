@@ -40,6 +40,7 @@ class MeshBrowserGroups:
             new_group = group is None
             if new_group:
                 group = QtWidgets.QTreeWidgetItem([self.browser._translate('Mesh Bodies')])
+                group.setToolTip(0, group.text(0))
                 group.setData(0, _ROLE, ('component_mesh_folder', key))
                 group.setIcon(0, tool_icon('folder'))
                 group.setFlags(group.flags() & ~QtCore.Qt.ItemIsSelectable)
@@ -75,6 +76,14 @@ class MeshBrowserGroups:
 
     def mesh_row(self, identity):
         return self.items.get(identity)
+
+    def set_language(self):
+        label = self.browser._translate('Mesh Bodies')
+        for group in self.folders.values():
+            group.setText(0, label)
+            group.setToolTip(0, label)
+        for mesh in self.meshes:
+            self.browser._update_mesh_row_hint(mesh, self.items[mesh.identity])
 
     def is_mesh_group(self, item):
         return item is self.root or any(item is group for group in self.folders.values())
@@ -218,6 +227,9 @@ class MeshBrowserGroups:
                     self.root.setExpanded(not self.root.isHidden())
                 self._restore_selection(selection, retired)
                 yield
+                if self.browser.query:
+                    # A renamed or reparented mesh may reveal a previously hidden ancestor.
+                    self.browser.filter_objects(self.browser.query)
             except Exception:
                 for group in (self.root, *self.folders.values()):
                     group.takeChildren()

@@ -21,6 +21,14 @@ from UI.main.theme import apply_theme
 from UI.model.ActionManager import ActionManager
 
 
+def panel_commands(menu):
+    for action in menu.actions():
+        if action.property('toolKey'):
+            yield action
+        elif action.menu() and not action.property('toolbarCustomization'):
+            yield from panel_commands(action.menu())
+
+
 class WorkspaceRibbonTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -96,8 +104,8 @@ class WorkspaceRibbonTest(unittest.TestCase):
             top_level = menu.actions()
             row = next(a for a in top_level if a.text() == 'Arc')
             index = top_level.index(row)
-            self.assertEqual(top_level[index - 1].property('toolKey'), 'circle_tangent_3')
-            self.assertEqual(top_level[index + 1].property('toolKey'), 'polygon')
+            self.assertEqual(top_level[index - 1].text(), 'Circle')
+            self.assertEqual(top_level[index + 1].text(), 'Polygon')
             self.assertEqual(row.menu().actions(), [create.commands[k] for k in keys])
             self.assertEqual(tuple(a.text() for a in row.menu().actions()), names)
             self.assertTrue(all(not a.icon().isNull() for a in row.menu().actions()))
@@ -371,7 +379,9 @@ class WorkspaceRibbonTest(unittest.TestCase):
         for language, title in (('Russian', 'Сплайн'), ('English', 'Spline')):
             locale.configure(language, True)
             for menu in (create.menu, sketch.ribbon_overflow.panel_menus[create]):
-                self.assertEqual(next(a.menu() for a in menu.actions() if a.text() == title).actions(), [fit, control])
+                self.assertEqual(next(a.menu() for a in menu.actions() if a.text() == title).actions(),
+                                 [create.commands['spline'], fit, control, create.commands['nurbs'],
+                                  create.commands['periodic_nurbs']])
         control.trigger()
         tool = manager.active_tool
         self.assertTrue(palette.spline_options.isVisible())
@@ -536,10 +546,12 @@ class WorkspaceRibbonTest(unittest.TestCase):
             ):
                 locale.configure(language, True)
                 for menu in menus:
-                    self.assertIn(create.commands['dimension'], menu.actions())
+                    self.assertNotIn(create.commands['dimension'], menu.actions())
                     for title, key in ((dimension, 'dimension_radius'), (project, 'project_face')):
                         submenu = next(a.menu() for a in menu.actions() if a.text() == title)
                         self.assertIn(create.commands[key], submenu.actions())
+                        if title == dimension:
+                            self.assertIs(submenu.actions()[0], create.commands['dimension'])
             _, catalog = owner._active_command_catalog()
             self.assertIs(catalog['project_face'], create.commands['project_face'])
             create.pin_actions['project_face'].setChecked(False)
@@ -567,9 +579,15 @@ class WorkspaceRibbonTest(unittest.TestCase):
         manager = owner.action_manager
         sketch = owner.tool_tabs_widgets['sketch']
         index = owner.tool_tabs.indexOf(sketch)
-        finish = owner.tool_tabs.cornerWidget(QtCore.Qt.TopRightCorner)
-        self.assertIs(finish, owner.finish_sketch_button)
-        self.assertTrue(finish.isHidden())
+        self.assertIsNone(owner.tool_tabs.cornerWidget(QtCore.Qt.TopRightCorner))
+        owner.viewport = QtWidgets.QWidget(owner.window)
+        owner.viewport.setGeometry(0, 100, 550, 330)
+        owner.viewport.show()
+        owner.plotter = QtWidgets.QWidget(owner.viewport)
+        owner.sketch_palette = SketchPalette(owner)
+        owner.sketch_palette.refresh()
+        finish = owner.sketch_palette.finish
+        self.assertFalse(finish.isVisible())
         self.assertFalse(owner.tool_tabs.isTabVisible(index))
 
         def select_plane(*, use_preselection):
@@ -580,7 +598,7 @@ class WorkspaceRibbonTest(unittest.TestCase):
         owner.command_actions['sketch'].trigger()
         manager.activate_sketch_mode.assert_called_once_with(use_preselection=True)
         self.assertFalse(owner.tool_tabs.isTabVisible(index))
-        self.assertTrue(finish.isHidden())
+        self.assertFalse(finish.isVisible())
 
         manager.selecting_sketch_plane = False
         manager.sketch_editing = True
@@ -603,7 +621,7 @@ class WorkspaceRibbonTest(unittest.TestCase):
         finish.click()
         manager.exit_sketch_mode.assert_called_once_with()
         self.assertFalse(owner.tool_tabs.isTabVisible(index))
-        self.assertTrue(finish.isHidden())
+        self.assertFalse(finish.isVisible())
 
     def test_design_tabs_are_real_translated_commands_and_restore_after_sketch(self):
         from UI.main.shell_language import ShellLanguage
@@ -707,7 +725,7 @@ class WorkspaceRibbonTest(unittest.TestCase):
                                 ('mesh_convert_faceted', 'faceted', has_mesh, 'Сначала вставьте сетку.')):
                             group, action = groups[key], entries[key]
                             self.assertIs(group.commands[key], action)
-                            self.assertIn(action, overflow.panel_menus[group].actions())
+                            self.assertIn(action, panel_commands(overflow.panel_menus[group]))
                             self.assertIs(action.isEnabled(), enabled)
                             self.assertIs(group.buttons[key].isEnabled(), enabled)
                             palette.query.setText(label)
@@ -926,7 +944,7 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.assertGreater(palette.scroll.verticalScrollBar().maximum(), 0)
         self.assertTrue(palette.finish.isVisible())
         self.assertFalse(palette.scroll.isAncestorOf(palette.finish))
-        self.assertTrue(palette.grid_options.isHidden())
+        self.assertFalse(hasattr(palette, 'grid_options'))
         palette.title.click()
         self.assertTrue(palette.scroll.isHidden())
         palette.title.click()
@@ -970,7 +988,7 @@ class WorkspaceRibbonTest(unittest.TestCase):
     def test_dimension_editor_hides_palette_at_every_width_and_restores_it(self):
         owner, viewport, cube, panel, palette = self.sketch_panels()
         self.assertTrue(palette.isVisible())
-        palette.grid_title.setChecked(True)
+        palette.display.title.setChecked(False)
         dialog = QtWidgets.QDialog(owner.window)
         dialog.setWindowTitle('Distance')
         form = QtWidgets.QVBoxLayout(dialog)
@@ -997,8 +1015,8 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.assertTrue(palette.isVisible())
         self.assertTrue(palette.title.isChecked())
         self.assertTrue(palette.finish.isVisible())
-        self.assertTrue(palette.grid_title.isChecked())
-        self.assertTrue(palette.grid_options.isVisible())
+        self.assertFalse(palette.display.title.isChecked())
+        self.assertFalse(palette.flags['points'].isVisible())
 
     def test_sketch_command_done_and_escape_restore_palette_without_resetting_it(self):
         owner, viewport, cube, panel, palette = self.sketch_panels()
@@ -1029,6 +1047,71 @@ class WorkspaceRibbonTest(unittest.TestCase):
                 self.assertTrue(trim.isAncestorOf(trim.done_button))
         self.assertEqual(manager.stop_sketch_modifier.call_count, 2)
 
+    def test_solid_wide_ribbon_fills_spare_width_without_displacing_pins(self):
+        owner = self.workspace(2283)
+        solid = owner.tool_tabs_widgets['solid']
+        groups = solid.findChildren(RibbonGroup)
+        for group in groups:
+            group.configure_pins(False, 28)
+        self.settle_ribbon()
+        visible = [b for g in groups for b in g.ribbon_buttons() if b.isVisible()]
+        self.assertGreater(len(visible), 40)
+        self.assertEqual(len({b.icon().cacheKey() for b in visible}), len(visible))
+        self.assertLess(solid.viewport().width() - groups[-1].geometry().right(), 24)
+        for group in groups:
+            self.assertTrue(all(b.isVisible() for b in group.buttons.values()))
+            self.assertTrue(any(b.isVisible() for b in group.extra_buttons.values()))
+        select = groups[-1]
+        filters = select.commands['selection_filters']
+        button = select.extra_buttons['selection_filters']
+        self.assertIs(filters.property('ribbonControl'), button)
+        self.assertFalse(select.pin_actions['selection_filters'].isChecked())
+        with patch.object(owner, 'run_ribbon_command') as run:
+            QtTest.QTest.mouseClick(button, QtCore.Qt.LeftButton)
+            run.assert_called_once()
+            self.assertIs(run.call_args.args[0], filters)
+
+        owner.set_ribbon_action(filters, object())
+        for width in (960, 620, 2283):
+            owner.window.resize(width, 420)
+            self.settle_ribbon()
+            self.assertEqual(solid.horizontalScrollBar().maximum(), 0)
+            if width < 1000:
+                self.assertFalse(any(b.isVisible() for g in groups for b in g.extra_buttons.values()))
+                self.assertIs(filters.property('ribbonControl'), select.label)
+            else:
+                self.assertIs(filters.property('ribbonControl'), button)
+                self.assertTrue(button.property('currentTool'))
+
+    def test_solid_wide_ribbon_respects_saved_empty_and_custom_panels(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / 'wide.ini')
+            settings = QtCore.QSettings(path, QtCore.QSettings.IniFormat)
+            settings.setValue('toolbar/solid/inspect', [])
+            settings.setValue('toolbar/solid/construct', ['datum_point', 'plane'])
+            owner = self.workspace(2560, settings)
+            solid = owner.tool_tabs_widgets['solid']
+            groups = {g.original_title: g for g in solid.findChildren(RibbonGroup)}
+            self.settle_ribbon()
+            self.assertFalse(groups['Inspect'].ribbon_buttons())
+            self.assertEqual([b.tool_key for b in groups['Construct'].ribbon_buttons()], ['datum_point', 'plane'])
+            group = groups['Assemble']
+            original = [b.tool_key for b in group.ordered_buttons()]
+            self.assertTrue(group.extra_buttons['joint_origin'].isVisible())
+            self.assertFalse(settings.contains(group.settings_key))
+            group.pin_actions['joint_origin'].setChecked(True)
+            self.settle_ribbon()
+            self.assertEqual(settings.value(group.settings_key), original + ['joint_origin'])
+            self.assertFalse(group.extra_buttons)
+            self.assertTrue(group.buttons['joint_origin'].isVisible())
+            group.pin_actions['joint_origin'].setChecked(False)
+            for width in (780, 2560):
+                owner.window.resize(width, 420)
+                self.settle_ribbon()
+                self.assertEqual(settings.value(group.settings_key), original)
+                self.assertNotIn('joint_origin', [b.tool_key for b in group.ribbon_buttons()])
+                self.assertFalse(settings.contains('toolbar/solid/select'))
+
     def test_solid_panels_keep_menus_and_some_pins_when_narrow(self):
         owner = self.workspace(1600)
         solid = owner.tool_tabs_widgets['solid']
@@ -1048,12 +1131,12 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.assertTrue(all(any(not pin.isHidden() for pin in group.buttons.values()) for group in visible_groups))
         for folded in overflow.folded:
             self.assertIn(overflow.panel_menus[folded].menuAction(), overflow.menu.actions())
-            self.assertTrue(set(folded.commands.values()) <= set(overflow.panel_menus[folded].actions()))
+            self.assertCountEqual(folded.commands.values(), panel_commands(overflow.panel_menus[folded]))
         self.assertEqual(solid.horizontalScrollBar().maximum(), 0)
         group = next(group for group in groups if any(button.isHidden() for button in group.buttons.values()))
         button = next(button for button in group.buttons.values() if button.isHidden())
         command = group.commands[button.tool_key]
-        self.assertIn(command, group.menu.actions())
+        self.assertIn(command, panel_commands(group.menu))
         self.assertIs(command.property('ribbonControl'), group.label)
         owner.set_ribbon_action(command, object())
         self.assertTrue(group.label.property('currentTool'))
@@ -1316,7 +1399,7 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.assertIn(active.text(), overflow.button.toolTip())
         QtTest.QTest.keyClick(overflow.button, QtCore.Qt.Key_Down)
         self.assertTrue(overflow.menu.isVisible())
-        self.assertIn(active, submenus[-1].actions())
+        self.assertIn(active, panel_commands(submenus[-1]))
         overflow.menu.setActiveAction(submenus[-1].menuAction())
         QtTest.QTest.keyClick(overflow.menu, QtCore.Qt.Key_Right)
         self.assertTrue(submenus[-1].isVisible())
@@ -1417,10 +1500,13 @@ class WorkspaceRibbonTest(unittest.TestCase):
         owner.update_tool_state()
         owner.refresh_workspace_menu()
         self.assertEqual([(a.text(), a.isChecked(), a.isEnabled()) for a in menu.actions() if not a.isSeparator()],
-                         [('Solid', False, True), ('Sketch', True, True), ('3D Printing', False, False)])
+                         [('Solid', False, True), ('3D Printing', False, False)])
+        menu.ensurePolished()
+        self.assertTrue(all(not action.icon().isNull() and menu.actionGeometry(action).height() >= 40
+                            for action in menu.actions()))
         menu.actions()[0].trigger()
         self.assertIs(owner.tool_tabs.currentWidget(), owner.tool_tabs_widgets['solid'])
-        self.assertTrue(owner.finish_sketch_button.isVisible())
+        self.assertIsNone(owner.tool_tabs.cornerWidget(QtCore.Qt.TopRightCorner))
         self.assertGreater(owner.tool_tabs.width(), owner.workspace_switcher.width())
 
     def test_icon_only_ribbon_can_enable_command_names_without_losing_pins(self):

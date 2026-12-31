@@ -71,12 +71,13 @@ class AssemblyMechanism:
 class AssemblyMotion:
     """Animate pairs and unlinked joints on the same clock, without re-solving per frame."""
 
-    def __init__(self, graph, *, allow_stationary=False):
+    def __init__(self, graph, *, allow_stationary=False, scalar_only=False):
         self.graph = graph
         self.revision = graph.to_data()
-        _, contact = active_contact_settings(graph.features, graph.results)
+        self.timeline = tuple(graph.features)
+        _, contact = active_contact_settings(self.timeline, graph.results)
         if contact.mode != 'off' or any(step.kind == 'tangent_slider_relationship' and not step.suppressed
-                                       for step in graph.features):
+                                       for step in self.timeline):
             raise ValueError('Animate Model does not simulate contacts or Slider Tangency.')
         mechanisms, covered = [], set()
         for step in graph.steps_of_kind(MOTION_LINK_KIND):
@@ -87,17 +88,20 @@ class AssemblyMotion:
                 raise ValueError('Two Motion Links cannot share a driver in Animate Model.')
             covered.update(plan.link.endpoints)
             mechanisms.append(AssemblyMechanism(step.name, plan.features, plan.endpoints, plan))
-        for step in graph.features:
+        for step in self.timeline:
             if step.suppressed or step.id in covered or step.kind not in MOTION_JOINT_KINDS:
                 continue
             if step.kind not in SCALAR_MOTION_KINDS:
+                # Direct manipulation can leave independent multi-axis joints
+                # untouched. Capture verifies every stationary body as well.
+                if scalar_only:
+                    continue
                 raise ValueError('Animate Model supports Revolute and Slider joints. Use Animate Joint for other types.')
             if step.id not in graph.results:
                 raise ValueError('Resolve or suppress the unavailable joints before animating the model.')
             endpoint = _Endpoint(graph, step, 'move')
             mechanisms.append(AssemblyMechanism(step.name, (step,), (endpoint,)))
         self.mechanisms = tuple(mechanisms)
-        self.timeline = tuple(graph.features)
         self.pose_order = tuple(feature.id for mech in self.mechanisms for feature in mech.features)
         self.serial = any(feature.parameters.get(SERIAL_PARENT) for mech in self.mechanisms for feature in mech.features)
         self.groups = tuple(endpoint.indices for mech in self.mechanisms for endpoint in mech.endpoints)
@@ -176,7 +180,7 @@ class AssemblyMotion:
         if not changes:
             return graph
         candidate = graph.replacing_many(changes)
-        for step in graph.features:
+        for step in self.timeline:
             if step.id in graph.results and step.id not in candidate.results:
                 raise ValueError(f'{step.name} would become unavailable: {candidate.blocked.get(step.id, "rebuild failed")}')
         names = graph.body_names[graph.latest_solid_id]

@@ -74,7 +74,7 @@ def body_names_for_feature(feature,result,results,names,parameters,*,extrusion_o
             raise ValueError(f'{feature.kind.title()} could not preserve the separate body identities.')
         return tuple(input_names)
     if feature.kind in ('replace_face', 'delete_face_heal', 'move_planar_faces', 'face_pattern'):
-        from UI.model.transforms import body_index_for_face
+        from UI.model.transforms import bodies_for_faces
 
         if feature.kind == 'face_pattern':
             from UI.model.native_face_pattern import face_pattern_seed_indices
@@ -84,7 +84,7 @@ def body_names_for_feature(feature,result,results,names,parameters,*,extrusion_o
             from UI.model.face_edit_feature import all_face_targets
 
             targets = all_face_targets(feature.kind, feature.parameters, parent, parent_id, input_names)
-        touched = {body_index_for_face(parent, index) for index in targets}
+        touched = bodies_for_faces(parent, targets)
         if (len(output) != len(inputs) or len(input_names) != len(inputs)
                 or any(not old.is_same(new) for i, (old, new) in enumerate(zip(inputs, output)) if i not in touched)):
             raise ValueError('Face edit did not preserve the reviewed body identities.')

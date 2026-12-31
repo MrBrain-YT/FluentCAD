@@ -13,7 +13,7 @@ def _same_object(first, second):
 
 
 class SectionCap:
-    """Cached closed-body cap pipeline; no OCC split during a drag."""
+    """Use the display mesh first and recover missing cuts from the native solid."""
 
     def __init__(self):
         self.plane = vtkPlane()
@@ -24,17 +24,25 @@ class SectionCap:
         self.clip.GenerateFacesOn()
         self.clip.GenerateClipFaceOutputOn()
         self._source = None
+        self._solid = None
         self._stamp = None
         self._clean = None
         self._closed = False
         self._last = None
         self._cap = None
 
-    def update_source(self, mesh):
-        stamp = mesh.GetMTime()
-        if _same_object(self._source, mesh) and self._stamp == stamp:
+    def update_source(self, mesh, solid=None):
+        stamp = mesh.GetMTime() if mesh is not None else None
+        if _same_object(self._source, mesh) and self._stamp == stamp and self._solid is solid:
             return False
+        self._solid = solid
         self._source, self._stamp = mesh, stamp
+        self._last = self._cap = None
+        if mesh is None:
+            self._clean = None
+            self._closed = False
+            self.clip.RemoveAllInputConnections(0)
+            return True
         wrapped = pv.wrap(mesh)
         surface = wrapped if isinstance(wrapped, pv.PolyData) else wrapped.extract_surface(algorithm='dataset_surface')
         # OCC tessellates each face separately and splits shading vertices.
@@ -43,20 +51,53 @@ class SectionCap:
         self._clean = surface.clean(tolerance=1.e-9 * scale, absolute=True).triangulate()
         self._closed = bool(self._clean.n_cells and self._clean.is_manifold)
         self.clip.SetInputData(self._clean)
-        self._last = self._cap = None
         return True
 
-    def cap(self, oriented):
-        if not self._closed:
+    def _native_cap(self, oriented):
+        # A visible solid may have a split seam or a missing display triangle.
+        # Never repair it by filling an arbitrary contour: that closes real bores.
+        if self._solid is None:
             return None
+        from OCP.Standard import Standard_Failure
+        import build123d as cad
+        from UI.model.ModelConverter import b123d_to_pro_mesh
+        from UI.model.section_measurement import section_faces
+
+        try:
+            faces = section_faces(self._solid, oriented)
+            if not faces:
+                return None
+            result = b123d_to_pro_mesh(cad.Compound(faces), tol=.001, ang=.05)
+            result.clear_data()
+            return result if result.GetNumberOfPolys() and result.area > 0 else None
+        except (ValueError, RuntimeError, Standard_Failure):
+            # Invalid/open inputs have no verified material to draw.
+            return None
+
+    def cap(self, oriented):
         signature = oriented.origin, oriented.retained_normal
         if signature != self._last:
             self._last = signature
-            self.plane.SetOrigin(oriented.origin)
-            self.plane.SetNormal(oriented.retained_normal)
-            self.clip.Update()
-            raw = pv.wrap(self.clip.GetClipFaceOutput())
-            self._cap = raw.remove_unused_points() if raw.n_cells else None
+            self._cap = None
+            if self._clean is None or not self._clean.n_cells:
+                self._cap = self._native_cap(oriented)
+                return self._cap
+            if self._closed:
+                self.plane.SetOrigin(oriented.origin)
+                self.plane.SetNormal(oriented.retained_normal)
+                self.clip.Update()
+                raw = pv.wrap(self.clip.GetClipFaceOutput())
+                if raw.GetNumberOfPolys():
+                    self._cap = raw.remove_unused_points()
+            if self._cap is None and self._solid is not None:
+                # Skip cuts outside or tangent to the display bounds. The exact
+                # intersect runs only on a failed cut and is cached per plane.
+                bounds = np.asarray(self._clean.bounds).reshape(3, 2)
+                midpoint = bounds.mean(axis=1)
+                half = (bounds[:, 1] - bounds[:, 0]) / 2
+                radius = half @ np.abs(oriented.retained_normal)
+                if abs(oriented.depth(midpoint)) < radius:
+                    self._cap = self._native_cap(oriented)
         return self._cap
 
 

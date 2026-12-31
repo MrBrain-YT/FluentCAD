@@ -1,13 +1,19 @@
-"""Browse Fusion Team and confirm one file transfer at a time."""
+"""Browse Fusion Team and manage a single cloud operation at a time."""
+from html import escape
 from pathlib import Path
 from threading import Event
 
 from PySide6 import QtCore, QtGui, QtWidgets as W
 
+from UI.main.button_labels import PanelButton
 from UI.main.export_dialog import select_destination
-from UI.main.fusion_sync_dialog import ConflictDialog
+from UI.main.fusion_file_rows import FusionFileDelegate
+from UI.main.fusion_sync_dialog import TransferReview
 from UI.main.fusion_team_strings import translator
-from UI.model import fusion_oauth, fusion_sync
+from UI.main.icons import tool_icon
+from UI.main.project_panel_ui import rule
+from UI.model import fusion_documents, fusion_oauth, fusion_sync
+from UI.model.fusion_session import FusionSession, configured_client_id
 from UI.model.fusion_team import FusionError, FusionTeam, web_view_url
 
 
@@ -36,90 +42,241 @@ class _Job(QtCore.QRunnable):
             self.signals.finished.emit(result, '')
 
 
-class FusionTeamDialog(W.QDialog):
+class _PathLabel(W.QLabel):
+    """Keep the end of a deeply nested path visible at every sidebar width."""
+
+    def __init__(self):
+        super().__init__()
+        self.setProperty('shellLiteralText', True)
+        self.setTextFormat(QtCore.Qt.PlainText)
+        self.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Fixed)
+
+    def setText(self, text):
+        super().setText(text)
+        self.setToolTip(f'<qt>{escape(text)}</qt>' if text else '')
+
+    def paintEvent(self, event):
+        rect = self.contentsRect()
+        text = self.fontMetrics().elidedText(self.text(), QtCore.Qt.ElideLeft, rect.width())
+        with QtGui.QPainter(self) as painter:
+            self.style().drawItemText(painter, rect, QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter,
+                                      self.palette(), self.isEnabled(), text, QtGui.QPalette.WindowText)
+
+
+class _Note(W.QLabel):
+    def __init__(self):
+        super().__init__()
+        self.setWordWrap(True)
+        self.setTextFormat(QtCore.Qt.PlainText)
+        self.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        self.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Preferred)
+        self.hide()
+
+    def setText(self, text):
+        super().setText(text)
+        self.setVisible(bool(text))
+
+    def clear(self):
+        self.setText('')
+
+
+class FusionTeamPanel(W.QWidget):
+    """One persistent cloud source inside Projects, with serialized background jobs."""
+
     def __init__(self, panel):
         super().__init__(panel)
         self.panel = panel
         self.settings = panel.settings
         self.tr_text = translator(getattr(panel.owner, 'shell_language', None))
-        tr = self.tr_text
-        self.setWindowTitle('Fusion Team')
-        self.setObjectName('fusionTeamDialog')
-        self.resize(690, 540)
-        self.job = self.team = self.project = self.cancel = None
+        self.setObjectName('fusionTeamPanel')
+        previous = self.settings.value('fusion_team/client_id', '', type=str) if self.settings else ''
+        self.session = FusionSession(configured_client_id(previous))
+        self.account_key = object()
+        self.browser_failed = False
+        self.opening = False
+        self.job = self.team = self.project = self.cancel = self.review = None
+        self.restore_on_show = True
         self.stack = []
-        layout = W.QVBoxLayout(self)
-
-        def row():
-            line = W.QHBoxLayout()
-            layout.addLayout(line)
-            return line
-
-        def button(line, label, slot):
-            control = W.QPushButton(tr(label))
-            control.setAutoDefault(False)
-            control.clicked.connect(slot)
-            line.addWidget(control)
-            return control
-
-        account = row()
-        self.client = W.QLineEdit(self.settings.value('fusion_team/client_id', '', type=str))
-        self.client.setPlaceholderText(tr('APS desktop app client ID'))
-        self.client.setAccessibleName(self.client.placeholderText())
-        account.addWidget(self.client, 1)
-        self.login = button(account, 'Sign in with Autodesk', self.sign_in)
-        self.redirect = W.QLabel(tr('Desktop callback URL') + '   ' + fusion_oauth.REDIRECT_URI)
-        self.redirect.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
-        layout.addWidget(self.redirect)
+        self._captions = []
+        self.content = W.QVBoxLayout(self)
+        self.content.setContentsMargins(0, 0, 0, 0)
+        self.main = W.QWidget()
+        self.content.addWidget(self.main)
+        layout = W.QVBoxLayout(self.main)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(7)
+        self.heading = W.QLabel()
+        self.heading.setWordWrap(True)
+        self.heading.setObjectName('fusionHeading')
+        layout.addWidget(self.heading)
+        self.notice = _Note()
+        layout.addWidget(self.notice)
         self.browser = W.QWidget()
         layout.addWidget(self.browser, 1)
+        self._build_browser()
+        self.message = _Note()
+        layout.addWidget(self.message)
+        self.login = self._button(layout, 'Sign in with Autodesk', self.sign_in)
+        self.login.setObjectName('fusionPrimary')
+        self.cancel_button = self._button(layout, 'Cancel', self.cancel_job)
+        self.space = W.QWidget()
+        layout.addWidget(self.space, 1)
+        self.account = W.QWidget()
+        account = W.QHBoxLayout(self.account)
+        account.setContentsMargins(0, 0, 0, 0)
+        account.addWidget(W.QLabel('Autodesk'))
+        account.addStretch()
+        self.logout = self._button(account, 'Sign out', self.sign_out)
+        self.logout.setSizePolicy(W.QSizePolicy.Preferred, W.QSizePolicy.Fixed)
+        layout.addWidget(self.account)
+        self.reset()
+        self.retranslate()
+
+    def _button(self, layout, title, slot):
+        button = PanelButton()
+        button.setAutoDefault(False)
+        button.clicked.connect(slot)
+        self._captions.append((button, title))
+        layout.addWidget(button)
+        return button
+
+    def _build_browser(self):
         body = W.QVBoxLayout(self.browser)
         body.setContentsMargins(0, 0, 0, 0)
-        scope = W.QHBoxLayout()
+        body.setSpacing(6)
+        scope = self.scope = W.QGridLayout()
+        scope.setHorizontalSpacing(8)
+        scope.setColumnStretch(1, 1)
         body.addLayout(scope)
-        self.hubs = W.QComboBox()
-        self.projects = W.QComboBox()
-        for box, label in ((self.hubs, 'Team'), (self.projects, 'Project')):
-            box.setAccessibleName(tr(label))
+        self.hubs, self.projects = W.QComboBox(), W.QComboBox()
+        for row, (box, title) in enumerate(((self.hubs, 'Team'), (self.projects, 'Project'))):
+            label = W.QLabel()
+            label.setObjectName('fusionInfo')
+            label.setBuddy(box)
+            self._captions.append((label, title))
             box.setSizeAdjustPolicy(W.QComboBox.AdjustToMinimumContentsLengthWithIcon)
-            scope.addWidget(box, 1)
+            box.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Fixed)
+            box.currentTextChanged.connect(lambda text, box=box: box.setToolTip(f'<qt>{escape(text)}</qt>'))
+            scope.addWidget(label, row, 0)
+            scope.addWidget(box, row, 1)
         self.hubs.currentIndexChanged.connect(self.choose_hub)
         self.projects.currentIndexChanged.connect(self.choose_project)
-        self.details = button(scope, 'Project details', self.project_details)
-        self.web = button(scope, 'View project on the web', self.open_web)
+        links = W.QHBoxLayout()
+        body.addLayout(links)
+        self.details = self._button(links, 'Details', self.project_details)
+        self.details.setCheckable(True)
+        self.web = self._button(links, 'Open in browser', self.open_web)
+        self.details.setObjectName('fusionLink')
+        self.web.setObjectName('fusionLink')
+        self.info = W.QPlainTextEdit()
+        self.info.setObjectName('fusionProjectDetails')
+        self.info.setReadOnly(True)
+        self.info.setMinimumHeight(110)
+        self.info.setMaximumHeight(170)
+        self.info.hide()
+        body.addWidget(self.info)
+        body.addWidget(rule())
         nav = W.QHBoxLayout()
         body.addLayout(nav)
-        self.up = button(nav, 'Up one folder', lambda: self.browse(self.stack[:-1]))
-        self.location = W.QLabel()
-        self.location.setTextFormat(QtCore.Qt.PlainText)
-        self.location.setWordWrap(True)
+        self.up = W.QToolButton()
+        self.up.setArrowType(QtCore.Qt.UpArrow)
+        self.up.clicked.connect(lambda: self.browse(self.stack[:-1]))
+        nav.addWidget(self.up)
+        self.location = _PathLabel()
+        self.location.setObjectName('fusionPath')
         nav.addWidget(self.location, 1)
-        self.entry_web = button(nav, 'View selection on the web', self.open_entry_web)
-        self.refresh = button(nav, 'Refresh', lambda: self.browse(self.stack))
+        self.refresh = W.QToolButton()
+        self.refresh.setIcon(tool_icon('ui_refresh'))
+        self.refresh.clicked.connect(self.reload_folder)
+        nav.addWidget(self.refresh)
+        for control in (self.up, self.refresh):
+            control.setMinimumSize(27, 27)
+        search = W.QHBoxLayout()
+        body.addLayout(search)
+        self.search = W.QLineEdit()
+        self.search.setObjectName('fusionFileSearch')
+        self.search.setClearButtonEnabled(True)
+        self.search.addAction(tool_icon('ui_inspect'), W.QLineEdit.LeadingPosition)
+        self.search.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Fixed)
+        search.addWidget(self.search, 1)
+        self.count = W.QLabel()
+        self.count.setObjectName('fusionCount')
+        search.addWidget(self.count)
         self.files = W.QListWidget()
         self.files.setObjectName('fusionTeamFiles')
+        self.files.setItemDelegate(FusionFileDelegate(self.files))
+        self.files.setUniformItemSizes(True)
+        self.files.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self.files.setVerticalScrollMode(W.QAbstractItemView.ScrollPerPixel)
+        self.files.setMinimumHeight(112)
         self.files.currentItemChanged.connect(self.selection_changed)
         self.files.itemActivated.connect(self.enter)
         body.addWidget(self.files, 1)
-        self.link = W.QLabel()
-        self.link.setTextFormat(QtCore.Qt.PlainText)
-        self.link.setWordWrap(True)
+        self.empty = _Note()
+        self.empty.setObjectName('fusionInfo')
+        self.empty.setAlignment(QtCore.Qt.AlignHCenter | QtCore.Qt.AlignTop)
+        body.addWidget(self.empty, 1)
+        self.search.textChanged.connect(self.filter_files)
+        self.link = _PathLabel()
+        self.link.setObjectName('fusionInfo')
         body.addWidget(self.link)
-        commands = W.QHBoxLayout()
-        body.addLayout(commands)
-        self.upload = button(commands, 'Upload file…', self.new_file)
-        self.download = button(commands, 'Download copy…', self.download_copy)
-        self.sync = button(commands, 'Sync now…', self.sync_file)
-        self.archive = button(commands, 'Export F3D / F3Z…', self.export_design)
-        self.message = W.QLabel()
-        self.message.setWordWrap(True)
-        self.message.setTextFormat(QtCore.Qt.PlainText)
-        self.message.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
-        layout.addWidget(self.message)
-        bottom = row()
-        bottom.addStretch(1)
-        self.close_button = button(bottom, 'Close', self.reject)
+        self.entry_web = self._button(body, 'View selection on the web', self.open_entry_web)
+        self.open_button = self._button(body, 'Open in FluentCAD', self.open_selected)
+        self.download = self._button(body, 'Download copy…', self.download_copy)
+        self.sync = self._button(body, 'Sync now…', self.sync_file)
+        self.archive = self._button(body, 'Export F3D / F3Z…', self.export_design)
+        self.upload = self._button(body, 'Upload file…', self.new_file)
+        self.upload.setObjectName('fusionPrimary')
+
+    def retranslate(self):
+        tr = self.tr_text
+        for control, title in self._captions:
+            control.setText(tr(title))
+        self.heading.setText(tr('Autodesk account'))
+        if hasattr(self.panel, 'source_label'):
+            self.scope.setColumnMinimumWidth(0, self.panel.source_label.sizeHint().width())
+        self.logout.setToolTip(tr('Remove the saved sign-in on this computer. Your browser stays signed in.'))
+        self.search.setPlaceholderText(tr('Search this folder'))
+        self.search.setAccessibleName(self.search.placeholderText())
+        self.files.setAccessibleName(tr('Files and folders'))
+        self.hubs.setAccessibleName(tr('Team'))
+        self.projects.setAccessibleName(tr('Project'))
+        for control, name in ((self.details, 'Project details'), (self.web, 'View project on the web'),
+                              (self.up, 'Up one folder'), (self.refresh, 'Refresh')):
+            control.setToolTip(tr(name))
+            control.setAccessibleName(tr(name))
+        if self.team:
+            self.project_details()
+            self.filter_files()
+        elif not self.job and not self.session.can_resume:
+            self._sign_in_hint()
+        self.update_controls()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.restore_on_show and not self.panel.project_offline:
+            self.restore_on_show = False
+            self.connect_account(silent=True)
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        if event.spontaneous():
+            return
+        if self.cancel and (not self.team or self.opening):
+            self.cancel_job()
+        self.dismiss_review()
+
+    def disconnect_account(self):
+        """Release live grants in offline mode, leaving the saved sign-in intact."""
+        self.dismiss_review()
+        self.session.release()
+        self.restore_on_show = True
         self.reset()
+
+    def cancel_job(self):
+        if self.cancel:
+            self.cancel.set()
+            self.cancel_button.setEnabled(False)
 
     def reset(self):
         self.team = self.project = None
@@ -127,43 +284,45 @@ class FusionTeamDialog(W.QDialog):
         self.hubs.clear()
         self.projects.clear()
         self.files.clear()
-        self.location.clear()
-        self.message.setText(self.tr_text('Sign in to browse files. The token stays in this window.'))
+        self.location.setText('')
+        self._sign_in_hint()
         self.update_controls()
+
+    def _sign_in_hint(self):
+        if self.session.client_id:
+            text = 'Sign in through your browser to open your Fusion Team projects.'
+        else:
+            text = 'Autodesk sign-in is not configured in this build of FluentCAD.'
+        self.message.setText(self.tr_text(text))
 
     def update_controls(self):
         enabled = not self.job and not self.panel.project_offline
-        self.login.setEnabled(enabled)
-        self.login.setText(self.tr_text('Disconnect' if self.team else 'Sign in with Autodesk'))
-        self.client.setEnabled(enabled and not self.team)
-        self.redirect.setVisible(not self.team)
+        self.heading.setVisible(not self.team)
+        self.space.setVisible(not self.team)
+        self.login.setVisible(not self.team and not self.cancel)
+        self.login.setEnabled(enabled and bool(self.session.client_id))
+        self.login.setText(self.tr_text('Retry connection' if self.session.can_resume else 'Sign in with Autodesk'))
+        self.account.setVisible(self.session.connected or self.session.saved)
+        self.logout.setEnabled(enabled)
+        self.notice.setText(self.tr_text(self.session.notice))
+        self.browser.setVisible(bool(self.team))
         self.browser.setEnabled(enabled and bool(self.team))
         self.details.setEnabled(bool(self.project))
         self.web.setEnabled(bool(self.project and web_view_url(self.project.web)))
         self.up.setEnabled(len(self.stack) > 1)
-        self.refresh.setEnabled(bool(self.stack))
+        self.refresh.setEnabled(bool(self.team))
+        self.search.setEnabled(bool(self.stack))
         self.upload.setEnabled(bool(self.stack))
-        self.close_button.setEnabled(not self.job or bool(self.cancel))
+        self.cancel_button.setVisible(bool(self.cancel))
+        self.cancel_button.setEnabled(bool(self.cancel and not self.cancel.is_set()))
         self.selection_changed()
 
-    def reject(self):
-        if self.cancel:
-            self.cancel.set()
-        if not self.job:
-            self.team = None
-            super().reject()
-
-    def closeEvent(self, event):
-        if self.job:
-            self.reject()
-            event.ignore()
-        else:
-            super().closeEvent(event)
-
-    def start(self, work, done, *, note=''):
+    def start(self, work, done, *, note='', failed=None, opening=False):
         if self.job or self.panel.project_offline:
             return
         self.job_note = note
+        self.opening = opening
+        self.on_failure = failed
         self.message.setText(note or self.tr_text('Connecting to Fusion Team…'))
         self.job = _Job(work)
         self.on_success = done
@@ -176,12 +335,29 @@ class FusionTeamDialog(W.QDialog):
     def completed(self, result, error):
         cancelled = self.cancel and self.cancel.is_set()
         done = self.on_success
-        self.job = self.on_success = self.cancel = None
-        self.update_controls()
-        if cancelled or self.panel.project_offline:
-            self.reject()
+        failed, opening = self.on_failure, self.opening
+        self.job = self.on_success = self.on_failure = self.cancel = None
+        self.opening = False
+        if self.team and not self.session.connected:
+            self.reset()
+        else:
+            self.update_controls()
+        if self.browser_failed:
+            self.browser_failed = False
+            self.message.setText(self.tr_text('Could not open the browser.'))
+        elif cancelled or self.panel.project_offline:
+            if opening:
+                self.message.setText(self.tr_text('Opening cancelled.'))
+            elif self.team:
+                self.message.setText(self.tr_text('Archive download cancelled.'))
+            else:
+                self.reset()
         elif error:
-            self.message.setText('\n'.join(filter(None, (self.job_note, self.tr_text(error)))))
+            detail = self.tr_text(error) if error != self.session.notice else ''
+            if failed:
+                failed(detail or self.notice.text())
+            else:
+                self.message.setText('\n'.join(filter(None, (self.job_note, detail))))
         else:
             self.message.clear()
             done(result)
@@ -191,32 +367,53 @@ class FusionTeamDialog(W.QDialog):
         if not self.panel.project_offline and not (self.cancel and self.cancel.is_set()):
             if not QtGui.QDesktopServices.openUrl(QtCore.QUrl(url)):
                 self.message.setText(self.tr_text('Could not open the browser.'))
+                if self.cancel:
+                    self.browser_failed = True
+                    self.cancel.set()
 
     def sign_in(self):
-        if self.team:
-            self.reset()
+        self.connect_account(silent=self.session.can_resume)
+
+    def sign_out(self):
+        self.account_key = object()
+        self.start(self.session.sign_out, lambda _: self.reset())
+
+    def connect_account(self, *, silent):
+        if self.team or self.job or self.panel.project_offline or not self.session.client_id:
             return
-        client = self.client.text().strip()
-        if not client:
-            self.client.setFocus()
-            self.message.setText(self.tr_text('Enter the client ID of your APS desktop app.'))
-            return
-        self.cancel = Event()
+        if not silent:
+            self.account_key = object()
+        session = self.session
+        cancel = self.cancel = Event()
 
         def authenticate():
-            token = fusion_oauth.login(client, self.job.signals.browser.emit, self.cancel.is_set)
-            team = FusionTeam(token)
+            if not session.connected:
+                if silent:
+                    if not session.restore(cancel.is_set):
+                        return None
+                else:
+                    session.sign_in(self.job.signals.browser.emit, cancel.is_set)
+            if cancel.is_set():
+                return None
+            team = FusionTeam(session.access_token)
             return team, team.hubs()
 
         def connected(result):
+            if result is None:
+                self.reset()
+                return
             self.team, hubs = result
-            self.settings.setValue('fusion_team/client_id', client)
             self.update_controls()
-            self.populate(self.hubs, hubs)
-            if not hubs:
-                self.message.setText(self.tr_text('No accessible Fusion Team hubs.'))
+            self._show_hubs(hubs)
 
         self.start(authenticate, connected)
+        if not silent:
+            self.message.setText(self.tr_text('Complete sign-in in your browser, then return to FluentCAD.'))
+
+    def _show_hubs(self, hubs):
+        self.populate(self.hubs, hubs)
+        if not hubs:
+            self.message.setText(self.tr_text('No accessible Fusion Team hubs.'))
 
     @staticmethod
     def populate(combo, entries):
@@ -224,6 +421,7 @@ class FusionTeamDialog(W.QDialog):
             combo.clear()
             for entry in entries:
                 combo.addItem(entry.name, entry.id)
+                combo.setItemData(combo.count() - 1, f'<qt>{escape(entry.name)}</qt>', QtCore.Qt.ToolTipRole)
             combo.setCurrentIndex(-1)
         if entries:
             combo.setCurrentIndex(0)
@@ -231,14 +429,25 @@ class FusionTeamDialog(W.QDialog):
     def choose_hub(self):
         self.projects.clear()
         hub = self.hubs.currentData()
-        if hub:
-            self.start(lambda: self.team.projects(hub), lambda entries: self.populate(self.projects, entries))
+
+        def loaded(entries):
+            self.populate(self.projects, entries)
+            if not entries:
+                self.message.setText(self.tr_text('No accessible projects in this team.'))
+
+        if hub and self.team:
+            self.start(lambda: self.team.projects(hub), loaded)
 
     def choose_project(self):
         self.project = None
         self.stack = []
         self.files.clear()
-        self.location.clear()
+        self.location.setText('')
+        self.details.setChecked(False)
+        self.info.clear()
+        self.info.hide()
+        self.search.clear()
+        self.filter_files()
         self.update_controls()
         hub, project = self.hubs.currentData(), self.projects.currentData()
         if not project:
@@ -252,28 +461,16 @@ class FusionTeamDialog(W.QDialog):
 
     def project_details(self):
         project = self.project
-        if not project:
+        if not project or not self.details.isChecked():
+            self.info.hide()
             return
         tr = self.tr_text
         rows = (('Team', self.hubs.currentText()), ('Team ID', project.hub or self.hubs.currentData()),
                 ('Project', project.name), ('Project ID', project.id), ('Root folder ID', project.root),
                 ('Project type', project.project_type), ('Extension type', project.extension),
                 ('Project scopes', ', '.join(project.scopes)), ('Project URL', web_view_url(project.web)))
-        dialog = W.QDialog(self)
-        dialog.setWindowTitle(tr('Project details'))
-        dialog.resize(600, 310)
-        layout = W.QVBoxLayout(dialog)
-        info = W.QPlainTextEdit()
-        info.setObjectName('fusionProjectDetails')
-        info.setReadOnly(True)
-        info.setPlainText('\n'.join(f'{tr(label)}    {value}' for label, value in rows if value))
-        layout.addWidget(info)
-        buttons = W.QDialogButtonBox()
-        buttons.addButton(tr('Close'), W.QDialogButtonBox.RejectRole)
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
-        dialog.exec()
-        dialog.deleteLater()
+        self.info.setPlainText('\n\n'.join(f'{tr(label)}\n{value}' for label, value in rows if value))
+        self.info.show()
 
     def _open_resource(self, url):
         if (self.team and not self.job and not self.panel.project_offline and web_view_url(url)
@@ -289,40 +486,84 @@ class FusionTeamDialog(W.QDialog):
         if self.project and item:
             self._open_resource(item.data(QtCore.Qt.UserRole).web)
 
+    def reload_folder(self):
+        if self.stack:
+            current = self.files.currentItem()
+            self.browse(self.stack, select=current.data(QtCore.Qt.UserRole).id if current else None)
+        elif self.projects.currentData():
+            self.choose_project()
+        elif self.hubs.currentData():
+            self.choose_hub()
+        else:
+            self.start(self.team.hubs, self._show_hubs)
+
+    def filter_files(self):
+        query = self.search.text().strip().casefold()
+        found = 0
+        for row in range(self.files.count()):
+            item = self.files.item(row)
+            matches = query in item.text().casefold()
+            item.setHidden(not matches)
+            found += int(matches)
+        if self.files.currentItem() and self.files.currentItem().isHidden():
+            self.files.setCurrentRow(-1)
+        self.count.setText(str(found))
+        self.files.setVisible(bool(found) or not self.stack)
+        self.empty.setText(self.tr_text('No matching files or folders' if query else 'This folder is empty')
+                           if self.stack and not found else '')
+
     def browse(self, stack, note='', select=None):
         if not stack:
             return
         project, folder = self.project.id, stack[-1][0]
 
         def loaded(entries):
+            if stack != self.stack or note:
+                self.search.clear()
             self.stack = stack
             self.location.setText('  /  '.join(name for _, name in stack))
             self.files.clear()
             for entry in entries:
-                style = W.QStyle.SP_DirIcon if entry.kind == 'folders' else W.QStyle.SP_FileIcon
-                item = W.QListWidgetItem(self.style().standardIcon(style), entry.name, self.files)
+                item = W.QListWidgetItem(entry.name)
                 item.setData(QtCore.Qt.UserRole, entry)
-                item.setToolTip(entry.id)
+                item.setToolTip(f'<qt>{escape(entry.name)}</qt>')
+                self.files.addItem(item)
                 if entry.id == select:
                     self.files.setCurrentItem(item)
-            self.message.setText(note or self.tr_text('Double-click a folder to open it.'))
+            self.filter_files()
+            self.message.setText(note)
             self.update_controls()
 
         self.start(lambda: self.team.contents(project, folder), loaded, note=note)
 
     def enter(self, row):
+        if self.job or self.panel.project_offline or not self.stack or row is None or row.isHidden():
+            return
         entry = row.data(QtCore.Qt.UserRole)
         if entry.kind == 'folders':
             self.browse([*self.stack, (entry.id, entry.name)])
-        elif entry.kind == 'designs':
-            self.export_design()
+        elif fusion_documents.supported(entry):
+            from UI.main.fusion_document_actions import open_cloud
+            open_cloud(self, entry)
+        else:
+            self.message.setText(self.tr_text('This file type cannot be opened in FluentCAD.'))
+
+    def open_selected(self):
+        self.enter(self.files.currentItem())
 
     def export_design(self):
-        entry = self.files.currentItem().data(QtCore.Qt.UserRole)
+        current = self.files.currentItem()
+        if not current or not self.project:
+            return
+        entry = current.data(QtCore.Qt.UserRole)
+        if entry.kind != 'designs':
+            return
         project = self.project.id
         tr = self.tr_text
 
         def choose(result):
+            if not self.isVisible():
+                return
             version, formats = result
             offered = {f'archive_{fmt}': ('Autodesk Fusion archive', '.' + fmt)
                        for fmt in formats if fmt in ('f3d', 'f3z')}
@@ -341,8 +582,25 @@ class FusionTeamDialog(W.QDialog):
                 self.message.setText(tr('Choose a new path. Download never replaces an existing file.'))
                 return
             cancel = self.cancel = Event()
-            self.start(lambda: self.team.archive(project, version, fmt, cancel),
-                       lambda data: self.write_archive(path, fmt, data))
+            def received(result):
+                actual, data = result
+                # A standalone design requested as F3Z is delivered as F3D.
+                # Offer the actual filename before writing a different path.
+                if actual != fmt:
+                    if not self.isVisible():
+                        return
+                    target = select_destination(self.panel.owner, destination.stem, {
+                        f'archive_{actual}': ('Autodesk Fusion archive', '.' + actual)}, parent=self)
+                    if target is None:
+                        return
+                    if target.suffix.lower() != '.' + actual or target.exists() or target.is_symlink():
+                        self.message.setText(tr('Choose a new path. Download never replaces an existing file.'))
+                        return
+                    self.write_archive(str(target), actual, data)
+                else:
+                    self.write_archive(path, actual, data)
+
+            self.start(lambda: self.team.archive(project, version, fmt, cancel, with_format=True), received)
             self.message.setText(tr('Autodesk is preparing the archive…'))
 
         self.start(lambda: self.team.archive_formats(project, entry.id), choose)
@@ -366,11 +624,13 @@ class FusionTeamDialog(W.QDialog):
         entry, binding = self.selected()
         item = self.files.currentItem()
         self.entry_web.setVisible(bool(item and web_view_url(item.data(QtCore.Qt.UserRole).web)))
+        self.open_button.setVisible(bool(item and fusion_documents.supported(item.data(QtCore.Qt.UserRole))))
         design = item is not None and item.data(QtCore.Qt.UserRole).kind == 'designs'
         self.archive.setVisible(design)
-        self.sync.setVisible(not design)
-        self.download.setVisible(not design)
+        self.sync.setVisible(bool(binding))
+        self.download.setVisible(bool(entry))
         self.link.setText(binding.path if binding else '')
+        self.link.setVisible(bool(binding))
         self.download.setEnabled(bool(entry))
         self.sync.setEnabled(bool(binding))
 
@@ -402,54 +662,52 @@ class FusionTeamDialog(W.QDialog):
                                               allow_conflict=True),
                    lambda plan: self.confirm(plan, separate))
 
-    def resolve(self, plan):
-        location = f'{self.hubs.currentText()} / {self.location.text()}'
-        dialog = ConflictDialog(self, plan, location,
-                                document_open=self.panel.owner.documents.document_at_path(plan.path) is not None)
-        try:
-            choice = dialog.resolution() if dialog.exec() == W.QDialog.Accepted else None
-        finally:
-            dialog.deleteLater()
-        if not choice:
-            return
-        target = None
-        if choice == 'copy':
-            target, _ = W.QFileDialog.getSaveFileName(
-                self, self.tr_text('Download a separate copy'),
-                str(plan.path.with_name(f'{plan.path.stem}.cloud-v{plan.version.number}{plan.path.suffix}')),
-                options=W.QFileDialog.DontConfirmOverwrite)
-            if not target:
-                return
-        self.apply(plan, choice == 'copy', resolution=choice, copy_to=target)
+    def dismiss_review(self):
+        if self.review:
+            review, self.review = self.review, None
+            self.content.removeWidget(review)
+            review.hide()
+            review.deleteLater()
+            self.main.show()
 
     def confirm(self, plan, separate):
-        tr = self.tr_text
-        if plan.action == 'conflict':
-            self.resolve(plan)
+        # The user can switch sources while the worker is checking the file.
+        if not self.isVisible() or self.panel.project_offline:
             return
         if plan.action == 'same':
-            self.message.setText(tr('Already synchronized.'))
+            self.message.setText(self.tr_text('Already synchronized.'))
             return
-        if plan.action == 'pull' and self.panel.owner.documents.document_at_path(plan.path) is not None:
-            self.message.setText(tr('Close the open document before downloading a new version.'))
+        opened = (plan.action in ('conflict', 'pull')
+                  and self.panel.owner.documents.document_at_path(plan.path) is not None)
+        if plan.action == 'pull' and opened:
+            self.message.setText(self.tr_text('Close the open document before downloading a new version.'))
             return
-        prompts = {
-            'create': 'Upload this saved file to Fusion Team?',
-            'download': 'Download to a new file?',
-            'pull': 'Update the local file from Fusion Team and keep a backup?',
-            'push': 'Publish a new version in Fusion Team?',
-            'match': 'Both copies match. Update the synchronization record?',
-        }
-        box = W.QMessageBox(W.QMessageBox.Question, 'Fusion Team', tr(prompts[plan.action]),
-                            W.QMessageBox.Yes | W.QMessageBox.Cancel, self)
-        box.setTextFormat(QtCore.Qt.PlainText)
-        detail = f'{self.hubs.currentText()} / {self.location.text()} / '
-        detail += f'{plan.version.name}  ·  v{plan.version.number}' if plan.version else plan.path.name
-        box.setInformativeText(f'{detail}\n{plan.path}')
-        box.setDefaultButton(W.QMessageBox.Cancel)
-        if box.exec() != W.QMessageBox.Yes:
-            return
-        self.apply(plan, separate)
+        location = f'{self.hubs.currentText()} / {self.location.text()}'
+        review = self.review = TransferReview(self, plan, location, document_open=opened)
+
+        def submit():
+            if self.review is not review or not self.isVisible() or self.panel.project_offline:
+                return
+            choice = review.resolution() if plan.action == 'conflict' else None
+            if plan.action == 'conflict' and not choice:
+                return
+            target = None
+            if choice == 'copy':
+                target, _ = W.QFileDialog.getSaveFileName(
+                    self, self.tr_text('Download a separate copy'),
+                    str(plan.path.with_name(f'{plan.path.stem}.cloud-v{plan.version.number}{plan.path.suffix}')),
+                    options=W.QFileDialog.DontConfirmOverwrite)
+                if not target or self.review is not review:
+                    return
+            self.dismiss_review()
+            self.apply(plan, separate or choice == 'copy', resolution=choice, copy_to=target)
+
+        review.rejected.connect(self.dismiss_review)
+        review.accepted.connect(submit)
+        self.content.addWidget(review)
+        self.main.hide()
+        review.show()
+        review.cancel_button.setFocus()
 
     def apply(self, plan, separate, *, resolution=None, copy_to=None):
         if plan.binding and self.selected()[1] != plan.binding:

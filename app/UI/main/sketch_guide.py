@@ -85,6 +85,8 @@ class SketchGuide(QtWidgets.QFrame):
         row.addWidget(self.title, 1)
         self.finish = QtWidgets.QPushButton('Finish · Enter')
         self.cancel = QtWidgets.QPushButton('Cancel · Esc')
+        self.finish.setProperty('dialogAction', 'accept')
+        self.cancel.setProperty('dialogAction', 'action')
         self.finish.clicked.connect(finish)
         self.cancel.clicked.connect(cancel)
         for button in (self.finish, self.cancel):

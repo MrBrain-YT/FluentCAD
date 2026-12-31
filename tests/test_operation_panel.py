@@ -2939,6 +2939,10 @@ class OperationPanelTest(unittest.TestCase):
         dialog = owner.active_operation_dialog
         self.assertEqual(dialog.indices, (large,))
         self.assertEqual(manager.selected_profile_indices, [large])
+        self.assertEqual(dialog.distance.value(), 0.)
+        self.assertIsNone(dialog.result_shape)
+        dialog.distance.setValue(10.)
+        dialog.flush_preview()
         self.assertAlmostEqual(dialog.result_shape.volume, 40 * math.pi)
         self.assertFalse(small_actor.GetVisibility())
         dialog.reject()
@@ -2970,6 +2974,7 @@ class OperationPanelTest(unittest.TestCase):
         owner.command_actions['extrude'].trigger()
         dialog = owner.active_operation_dialog
         self.assertEqual(dialog.indices, (large,))
+        dialog.distance.setValue(10.)
         dialog.accept()
         graph = FeatureGraph.from_data(manager.parametric_graph.to_data())
         self.assertEqual(graph.features[-1].kind, 'extrude')

@@ -1,5 +1,6 @@
 """Select, preview and commit segment edits in the active sketch viewport."""
 from collections import defaultdict
+from math import dist
 
 import numpy as np
 import pyvista as pv
@@ -33,6 +34,7 @@ class SketchModifySession:
         self.parameters = None
         self.targets = []
         self.stroke_base = None
+        self.stroke_segment = None
         self.stroke_changes = 0
         self.stroke_failed = set()
         self.stroke_blocked = False
@@ -78,42 +80,59 @@ class SketchModifySession:
         original = self.stroke_base.results[manager.history_edit_id]
         self.stroke_targets = tuple(self._curve_name(original, actor) for actor in self.targets
                                     if actor in manager.history_segment_actors)
+        getattr(manager, 'begin_sketch_undo_group', lambda: None)()
         return True
+
+    def sweep_stroke(self, start, end):
+        from UI.model.sketch_trim_sweep import sweep_trim
+
+        if self.stroke_base is not None:
+            return sweep_trim(self, start, end)
+
+    def near_trim_endpoint(self, cursor, radius):
+        if self.stroke_segment is None or self.stroke_segment.is_closed:
+            return False
+        renderer = self.manager.plotter.renderer
+        for end in (0., 1.):
+            renderer.SetWorldPoint(*self.stroke_segment.position_at(end), 1.)
+            renderer.WorldToDisplay()
+            if dist(renderer.GetDisplayPoint()[:2], cursor) <= radius:
+                return True
+        return False
 
     def finish_stroke(self):
-        if self.stroke_base is None:
-            return False
-        manager = self.manager
-        count, before = self.stroke_changes, self.stroke_base
-        self.stroke_base = None
-        self.stroke_targets = ()
-        self.stroke_failed.clear()
-        self.clear_preview()
-        self.source = self.sections = None
-        if count:
-            manager.record_sketch_constraint_change(manager.history_edit_graph, before_graph=before)
-            regions = 'region' if count == 1 else 'regions'
-            skipped = ' Blocked regions were left unchanged.' if self.stroke_blocked else ''
-            manager.status_callback(f'Trimmed {count} {regions} in one stroke.{skipped} Finish Trim to undo it.')
-        return True
+        return self._end_stroke(cancel=False)
 
     def cancel_stroke(self):
+        return self._end_stroke(cancel=True)
+
+    def _end_stroke(self, *, cancel):
         if self.stroke_base is None:
             return False
         manager = self.manager
         before, self.stroke_base = self.stroke_base, None
+        self.stroke_segment = None
         targets, self.stroke_targets = self.stroke_targets, ()
         self.stroke_failed.clear()
-        self.clear_preview()
-        self.source = self.sections = None
-        if manager.history_edit_graph is not before and manager.history_edit_id in before.results:
-            manager.history_edit_graph = before
-            manager.history_selection = None
-            manager.render_history_sketch()
-            self.targets = []
-            if targets:
-                self._restore_targets(before.results[manager.history_edit_id], targets)
-        manager.status_callback('Trim stroke cancelled.')
+        try:
+            self.clear_preview()
+            self.source = self.sections = None
+            if cancel:
+                if manager.history_edit_graph is not before and manager.history_edit_id in before.results:
+                    manager.history_edit_graph = before
+                    manager.history_selection = None
+                    manager.render_history_sketch()
+                    self.targets = []
+                    if targets:
+                        self._restore_targets(before.results[manager.history_edit_id], targets)
+                manager.status_callback('Trim stroke cancelled.')
+            elif self.stroke_changes:
+                manager.record_sketch_constraint_change(manager.history_edit_graph, before_graph=before)
+                regions = 'region' if self.stroke_changes == 1 else 'regions'
+                skipped = ' Blocked regions were left unchanged.' if self.stroke_blocked else ''
+                manager.status_callback(f'Trimmed {self.stroke_changes} {regions} in one stroke.{skipped}')
+        finally:
+            getattr(manager, 'end_sketch_undo_group', lambda: None)()
         return True
 
     def refresh_preview(self):
@@ -135,10 +154,10 @@ class SketchModifySession:
                 best_actor, best_point, best_distance = actor, point, distance
         return best_actor, best_point
 
-    def hover(self):
+    def hover(self, *, trim_hit=None):
         manager = self.manager
         try:
-            actor, point = self._target_at_cursor()
+            actor, point = self._target_at_cursor() if trim_hit is None else trim_hit
             selected = manager.history_segment_actors.get(actor)
             if selected is None:
                 self.clear_preview()
@@ -168,6 +187,8 @@ class SketchModifySession:
                     if self.sections is None:
                         self.sections = trim_sections(edge, boundaries, plane=sketch.plane)
                     edit = trim_at(self.sections, position)
+                    if self.stroke_base is not None:
+                        self.stroke_segment = edit.preview
                     key = actor, edit.ranges
                 else:
                     key = actor, position < .5
@@ -203,8 +224,8 @@ class SketchModifySession:
             self.clear_preview()
             manager.status_callback(str(exc))
 
-    def apply(self):
-        self.hover()
+    def apply(self, *, trim_hit=None):
+        self.hover(trim_hit=trim_hit)
         if self.parameters is None or self.preview_key in self.stroke_failed:
             return False
         manager = self.manager

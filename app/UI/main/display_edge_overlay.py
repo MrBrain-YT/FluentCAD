@@ -4,7 +4,7 @@ import weakref
 
 import vtk
 
-from UI.model.display_edges import build_display_curves, display_edge_mesh
+from UI.model.display_edges import build_display_curves, display_edge_mesh, posed_display_curves
 from UI.model.display_styles import DEFAULT_EDGE_STRENGTH, DISPLAY_STYLES
 
 
@@ -153,8 +153,8 @@ class DisplayEdgeOverlay:
 
     def _set_part(self, part):
         if part is not self.part:
+            self.curves = posed_display_curves(self.part, part, self.curves)
             self.part = part
-            self.curves = None
             self.visible = None
             self._surface = None
             self._prepared_mesh = None

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Чаты проекта FluentCAD"
+  short_description: "Создать отдельные чаты для задач и собрать результаты"
+  default_prompt: "Используй $project-chats. Раздели мою задачу на части, создай для них отдельные чаты в проекте FluentCAD и собери общий результат здесь."

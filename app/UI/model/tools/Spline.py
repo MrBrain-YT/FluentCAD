@@ -94,7 +94,7 @@ class Spline(SkecthObj):
             else:
                 manager.flush_history_tools()
             manager.active_tool = None
-            manager.status_callback('Spline created. Drag its points or use NURBS parameters.')
+            manager.status_callback('Spline created.')
             return True
         except Exception as exc:
             manager.status_callback(str(exc))

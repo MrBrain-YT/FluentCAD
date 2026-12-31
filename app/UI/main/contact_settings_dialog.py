@@ -47,7 +47,7 @@ def open_contact_settings(owner):
     dialog.setProperty('anchorUnderCube', True)
     dialog.setWindowTitle(tr(_TITLE))
     form = QtWidgets.QFormLayout(dialog)
-    note = QtWidgets.QLabel(tr('Contacts apply to straight moves and independent Contact Drive sliders. Saving does not change captured positions.'))
+    note = QtWidgets.QLabel(tr('A rigid group stops when any participating member touches an obstacle. Contacts also apply to straight moves and independent Contact Drive sliders.'))
     note.setWordWrap(True)
     form.addRow(note)
     mode = QtWidgets.QComboBox()

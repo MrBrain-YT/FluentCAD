@@ -52,13 +52,14 @@ from UI.model.sketch_tangent_snap import circle_center_name, draft_tangent_curve
 from UI.model.transforms import body_index_for_face
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.timeline import Timeline
+from UI.model.sketch_edit_history import SketchEditHistory
 
 SELECTION_COLOR = '#63acff'
 HOVER_COLOR = '#a0d7ff'
 ORIGIN_PLANE_SIZE = .6
 ORIGIN_PLANE_GAP = .075
 
-class ActionManager():
+class ActionManager(SketchEditHistory):
     
     def __init__(self, plotter):
         self.plotter:Union[QtInteractor, pv.Plotter] = plotter
@@ -97,6 +98,7 @@ class ActionManager():
         self.redo_stack = []
         self.timeline = Timeline()
         self.parametric_graph = None
+        self.marker_edit = None
         self.parametric_sketch_id = None
         self.sketch_spatial_by_feature = {}
         self.sketch_spatial_actors = []
@@ -105,9 +107,11 @@ class ActionManager():
         self.sketch_link_preselection = {}
         self.history_edit_id = None
         self.history_edit_graph = None
+        self._insert_sketch_step = None
         self._history_snap_cache = None
         self.history_origin_is_new = False
         self.history_edit_actors = []
+        self.history_spline_frames = {}
         self.history_point_actors = {}
         self.history_reference_points = []
         self.history_link_actors = {}
@@ -141,6 +145,7 @@ class ActionManager():
         self._sketch_selection_attempt = None
         self.history_drag_name = None
         self.history_drag_start = None
+        self._point_drag = None
         self.sketch_plane_support = None
         self.sketch_plane_surface_witness = None
         self._auto_projected_source = None
@@ -870,6 +875,10 @@ class ActionManager():
             bounds = renderer.ComputeVisiblePropBounds()
             include = getattr(getattr(self, 'sketch_modifier', None), 'clipping_bounds', None)
             extra = include() if include is not None else None
+            if extra is None and self.sketch_editing and not self.grid_visible:
+                # With the grid off, a new plane may have no props yet. Keep
+                # its depth in view for the first point and the tool preview.
+                extra = np.repeat(self.active_center, 2)
             if extra is not None:
                 if all(np.isfinite(bounds)) and all(bounds[i] <= bounds[i+1] for i in (0, 2, 4)):
                     bounds = tuple(min(a, b) if i % 2 == 0 else max(a, b)
@@ -1030,10 +1039,14 @@ class ActionManager():
         allow_vertex = self.scene_priority in ('auto', 'vertex')
         allow_edge = self.scene_priority in ('auto', 'edge')
         if not whole_body and self.current_part is not None:
-            vertex = self._vertex_on_face(face_id) if allow_vertex and 'vertex' in self.scene_filters else None
+            auto_face = self.scene_priority == 'auto' and 'face' in self.scene_filters
+            vertex = (self._vertex_on_face(face_id, tolerance=4. if auto_face else 8.)
+                      if allow_vertex and 'vertex' in self.scene_filters else None)
             if vertex is not None:
                 return 'vertex', vertex
-            edge = self._edge_on_face(face_id, tolerance=8.) if allow_edge and 'edge' in self.scene_filters else None
+            edge = None
+            if allow_edge and 'edge' in self.scene_filters:
+                edge = self._edge_on_face(face_id, tolerance=8., allow_face=auto_face)
             if edge is not None:
                 return 'edge', edge
         return ('face', face_id) if 'face' in self.scene_filters and self.scene_priority in ('auto', 'face') else None
@@ -1649,10 +1662,10 @@ class ActionManager():
         if render:
             self.plotter.render()
 
-    def _vertex_on_face(self, face_index):
+    def _vertex_on_face(self, face_index, *, tolerance=8.):
         renderer = self.plotter.renderer
         cursor = self.plotter.iren.get_event_position()
-        nearest, best = None, 8. ** 2
+        nearest, best = None, tolerance ** 2
         for point in self._body_face_geometry(face_index)[1]:
             renderer.SetWorldPoint(*point, 1.)
             renderer.WorldToDisplay()
@@ -1743,7 +1756,9 @@ class ActionManager():
         if faces:
             overlay = self._face_cache.extract(mesh, faces)
             if overlay.n_cells:
-                self.timeline_geometry_actor = self._highlight_geometry(overlay, HOVER_COLOR, opacity=.55)
+                # Large extrusions can cover the entire part. Keep the underlying
+                # lighting visible even when the user explicitly selects a step.
+                self.timeline_geometry_actor = self._highlight_geometry(overlay, '#69b4ed', opacity=.32)
                 # The section tool adds/removes its plane on this exact collection.
                 # Sharing it keeps the highlight clipped without guessing at caps
                 # or sending any selection event to the section editor.
@@ -1845,7 +1860,8 @@ class ActionManager():
             return None
         return self._edge_on_face(face_index, straight_only)
 
-    def _edge_on_face(self, face_index, straight_only=False, tolerance=12., *, geometry=None, eligible=None):
+    def _edge_on_face(self, face_index, straight_only=False, tolerance=12., *, geometry=None, eligible=None,
+                      allow_face=False):
         candidates, _ = self._body_face_geometry(face_index)
         renderer = self.plotter.renderer
         self._screen_edges.prepare(renderer, self.current_part)
@@ -1853,7 +1869,7 @@ class ActionManager():
         lines = ((index, self._screen_edges.project(renderer, index, self._edge_points(index))) for index in candidates
                  if (kind is None or self._body_edges[index].geom_type == kind)
                  and (eligible is None or eligible(self._body_edges[index])))
-        return nearest_screen_polyline(lines, self.plotter.iren.get_event_position(), tolerance)
+        return nearest_screen_polyline(lines, self.plotter.iren.get_event_position(), tolerance, allow_face=allow_face)
 
     def _cache_body_topology(self):
         if self._pick_part is not self.current_part:
@@ -2041,6 +2057,7 @@ class ActionManager():
             notice = 'Visible coplanar face edges projected into the new sketch.'
         self.start_history_sketch(sketch.id, draft_graph=projected or candidate, is_new=True,
                                   reference_solid=graph.results.get(source_id))
+        self._insert_sketch_step = step
         if projected:
             self.status_callback(notice)
 
@@ -2111,10 +2128,14 @@ class ActionManager():
                 self._insert_sketch_body = self.plotter.add_mesh(
                     b123d_to_pro_mesh(reference_solid), name='history_sketch_reference',
                     color='#9aa9b9', opacity=.35, pickable=False, reset_camera=False, render=False)
+            # The solid is hidden. Fit the actual curves before sizing the
+            # grid, otherwise VTK may frame only the little world axes.
+            self.render_history_sketch(render=False)
             if self.auto_look_at_sketch:
-                self.align_camera_to_normal(self.active_normal)
-            self.update_grid_lod()
-            self.render_history_sketch()
+                self.align_camera_to_normal(self.active_normal, render=False)
+            self.update_grid_lod(render=False)
+            self.refresh_camera_clipping()
+            self.plotter.render()
         except Exception:
             self.cancel_history_sketch()
             raise
@@ -2122,9 +2143,12 @@ class ActionManager():
 
     def rename_parametric_feature(self, feature_id, name):
         graph = self.parametric_graph
-        previous = graph.to_data()
+        document = self.marker_edit.graph if self.marker_edit else graph
+        previous = document.to_data()
         graph.edit(feature_id, name=name)
-        if previous != graph.to_data():
+        if document is not graph:
+            document.edit(feature_id, name=name)
+        if previous != document.to_data():
             self.graph_undo.append(previous)
             self.graph_redo.clear()
             self.datum_plane_labels.rename(feature_id, name)
@@ -2168,9 +2192,14 @@ class ActionManager():
             return None
         if self.history_edit_id is not None:
             graph = self.merged_history_graph()
-            return {'graph': graph.to_data(), 'sketch_id': self.history_edit_id, 'is_new': self.history_origin_is_new}
-        graph, sketch_id = self.new_sketch_candidate(allow_empty=True)
-        return {'graph': graph.to_data(), 'sketch_id': sketch_id, 'is_new': True}
+            sketch_id, is_new = self.history_edit_id, self.history_origin_is_new
+        else:
+            graph, sketch_id = self.new_sketch_candidate(allow_empty=True)
+            is_new = True
+        if self.marker_edit is not None:
+            from UI.model.history_replay import replay_after_edit
+            graph = replay_after_edit(self.marker_edit.graph, self.marker_edit.step, graph)
+        return {'graph': graph.to_data(), 'sketch_id': sketch_id, 'is_new': is_new}
 
     def promote_current_sketch(self, allow_empty=False, *, draft=None):
         if not self.sketch_editing or self.history_edit_id is not None:
@@ -2184,6 +2213,7 @@ class ActionManager():
         self.history_origin_is_new = True
         try:
             self.render_history_sketch()
+            self._record_drawings(sketch_data, candidate, first=True)
         except Exception:
             self.clear_history_sketch_actors()
             self.history_edit_id = self.history_edit_graph = None
@@ -2203,6 +2233,7 @@ class ActionManager():
         self.plotter.render()
 
     def clear_history_sketch_actors(self):
+        self.cancel_history_drag(render=False)
         if self.history_dimension_drag is not None:
             self.history_dimension_drag.cancel(render=False)
         self.clear_scene_hover(render=False)
@@ -2212,6 +2243,7 @@ class ActionManager():
         for actor in self.history_edit_actors:
             self.plotter.remove_actor(actor, render=False)
         self.history_edit_actors = []
+        self.history_spline_frames = {}
         self.history_point_actors = {}
         self.history_reference_points = []
         self.history_link_actors = {}
@@ -2256,14 +2288,20 @@ class ActionManager():
         self.status_callback('Slot centerline selected. Constrain its direction or edit the shared path points.')
         return indices
 
-    def start_sketch_constraint(self, mode):
+    def start_sketch_constraint(self, mode, *, russian=False):
         from UI.model.sketch_constraint_session import SketchConstraintSession
+        if (self.interaction_locked or self.history_drag_name is not None or self.history_dimension_drag is not None
+                or self.history_dimension_editor_index is not None):
+            raise ValueError('Finish the active operation before adding a constraint.')
         self._prepare_named_sketch()
+        if self.history_edit_graph.results[self.history_edit_id].constraint_status is None:
+            raise ValueError('Draw sketch geometry before adding a constraint.')
         if mode == 'polygon':
             from UI.model.sketch_polygon_session import PolygonConstraintSession
             self.sketch_modifier = PolygonConstraintSession(self)
         else:
             self.sketch_modifier = SketchConstraintSession(self, mode)
+        self.sketch_modifier.russian = russian
         self.sketch_modifier.preselect(self._selected_sketch_points(), self._selected_sketch_segment_actors())
 
     def start_sketch_dimension(self, mode, edit_value=None, *, inline=None):
@@ -2619,7 +2657,21 @@ class ActionManager():
 
     @staticmethod
     def sketch_edge_mesh(edge):
-        count = max(2, min(257, int(edge.length * 8) + 2))
+        from OCP.Standard import Standard_Failure
+        from UI.model.display_edges import sample_display_edge
+
+        # A small ellipse can fill the viewport. Sample its bends, not a
+        # fixed number of segments per millimetre. Straight lines need two.
+        length = edge.length
+        if isinstance(edge, cad_core.Edge):
+            try:
+                points = sample_display_edge(edge, max(1e-7, length * .00006), .024)
+            except (Standard_Failure, RuntimeError, ValueError):
+                points = None
+            if points is not None:
+                return pv.lines_from_points(points if edge.is_forward else points[::-1].copy())
+        # Composite paths and degenerate edges have no single curve adaptor.
+        count = max(2, min(257, int(length * 8) + 2))
         if edge.geom_type != cad_core.GeomType.LINE:
             count = max(33, count)
         vertices = np.asarray([tuple(edge.position_at(t)) for t in np.linspace(0, 1, count)])
@@ -2927,6 +2979,23 @@ class ActionManager():
                 return index
         return self._history_dimension_at(cursor) if include_dimensions else None
 
+    def select_history_constraint(self, index, *, extend=False, toggle=False):
+        if (not self.sketch_editing or self.interaction_locked or self.history_edit_id is None
+                or self.sketch_modifier is not None or self.active_tool is not None
+                or index not in self.history_constraint_labels):
+            return False
+        self._apply_history_selection_hits([('constraint', index)], extend or toggle, toggle=toggle)
+        selected = [i for kind, i in self.history_selection_items if kind == 'constraint']
+        if not selected:
+            self.status_callback('')
+        elif len(selected) == 1:
+            _, label = self.history_constraint_labels.get(selected[0], (None, 'Dimension'))
+            title = label.replace('_', ' ').capitalize()
+            self.status_callback(f'{title} selected. Press Delete to remove it.')
+        else:
+            self.status_callback(f'{len(selected)} constraints selected. Press Delete to remove them.')
+        return True
+
     def history_offset_at(self, cursor=None):
         if 'constraint' not in self.scene_filters or not self.history_offset_badges.labels:
             return None
@@ -2980,6 +3049,20 @@ class ActionManager():
                 return 'reference', actor
         return None
 
+    @staticmethod
+    def _sketch_hover_stroke(actor):
+        """Restore the sampled hover stroke without subdividing every pickable line."""
+        mesh = actor.GetMapper().GetInput()
+        if mesh.GetNumberOfPoints() != 2 or mesh.GetNumberOfLines() != 1:
+            return mesh
+        # A straight sketch edge has just its endpoints in the display cache.
+        # Keep the original stroke density for the overlay alone. Interpolate
+        # the displayed endpoints so reversed edges and local axes stay exact.
+        start, end = mesh.GetPoint(0), mesh.GetPoint(1)
+        length = np.linalg.norm(np.subtract(end, start))
+        count = max(2, min(257, int(length * 8) + 2))
+        return pv.lines_from_points(np.linspace(start, end, count))
+
     def _draw_history_hover(self, kind, value, *, force=False):
         selection = self.sketch_modifier.selected if self._selecting_for_sketch_move() else self.history_selection_items
         if not force and kind != 'constraint' and (kind, value) in selection:
@@ -3011,7 +3094,7 @@ class ActionManager():
             if not force and value in self._history_segment_selection():
                 return None
             actor = next(actor for actor, item in self.history_segment_actors.items() if item[:2] == value)
-            mesh = actor.GetMapper().GetInput()
+            mesh = self._sketch_hover_stroke(actor)
         elif kind == 'entity':
             meshes = [actor.GetMapper().GetInput() for actor, index in self.history_entity_actors.items() if index == value]
             mesh = meshes[0] if len(meshes) == 1 else pv.merge(meshes, merge_points=False)
@@ -3092,8 +3175,9 @@ class ActionManager():
         ordered.extend(target for target in remaining if target not in order)
         self.set_history_selection(ordered, segments=latest_segments)
 
-    def render_history_sketch(self, graph=None):
+    def render_history_sketch(self, graph=None, *, render=True):
         from UI.model.curve_spans import CURVE_TYPES
+        from UI.model.sketch_point_drag import spline_frame_mesh, unused_spline_nodes
         from UI.model.feature_graph import resolve_parameters
         from UI.model.sketch_dimensions import DIMENSION_NAMES, dimension_annotation, radial_display_kind
         from UI.model.sketch_dimension_session import DimensionProjection
@@ -3117,12 +3201,14 @@ class ActionManager():
         selected_targets = set(self.history_selection_items)
         selected_entities = self._history_whole_entities()
         selected_segments = set(self.history_selected_segments)
+        empty_splines = set()
         for entity_index, tool in enumerate(sketch.tools):
             if tool.type == 'text':
                 self.history_text_entities.add(entity_index)
             editable = entities[entity_index]['type'] not in ('line_blend', 'curve_blend') and (
                 tool.type in CURVE_TYPES or tool.type in ('line', 'curve', 'circle'))
-            for segment, edge in indexed_sketch_edges(tool, self.active_normal):
+            segments = indexed_sketch_edges(tool, self.active_normal)
+            for segment, edge in segments:
                 selected = entity_index in selected_entities or (entity_index, segment) in selected_segments
                 reference = segment_reference(entities, entity_index, segment, ellipses=True)
                 key = entity_index, segment
@@ -3144,19 +3230,16 @@ class ActionManager():
                 self.history_edit_actors.append(actor)
                 self.history_entity_actors[actor] = entity_index
                 self.history_segment_actors[actor] = (entity_index, segment, edge, editable)
-            if entities[entity_index]['type'] not in ('line_blend', 'curve_blend') and tool.type in ('spline','fit_spline','nurbs','periodic_nurbs') and len(tool.points) >= 2:
-                controls = [np.asarray(point, dtype=float) for point in tool.points]
-                if tool.type == 'periodic_nurbs': controls.append(controls[0])
-                vertices, cells = [], []
-                for a, b in zip(controls, controls[1:]):
-                    for i in range(0, 8, 2):
-                        start = len(vertices)
-                        vertices.extend((a+(b-a)*i/8, a+(b-a)*(i+1)/8))
-                        cells.extend((2, start, start+1))
-                mesh = pv.PolyData(np.asarray(vertices)); mesh.lines = np.asarray(cells, dtype=np.int64)
-                actor = self.plotter.add_mesh(mesh, color='#94a5af', line_width=1,
+            if entities[entity_index]['type'] in ('spline', 'fit_spline', 'nurbs', 'periodic_nurbs'):
+                if not segments:
+                    empty_splines.add(entity_index)
+                    continue
+                if not self.sketch_display['points'] or tool.is_construction and not self.sketch_display['construction']:
+                    continue
+                actor = self.plotter.add_mesh(spline_frame_mesh(tool), color='#94a5af', line_width=1,
                                               pickable=False, reset_camera=False, render=False)
                 self.history_edit_actors.append(actor)
+                self.history_spline_frames[entity_index] = actor
         for _, edge in sketch.inline_spatial_edges:
             self.history_edit_actors.append(self.draw_sketch_edge(edge, '#168683', 3, pickable=False))
         if self.sketch_display['points'] and sketch.inline_spatial_points:
@@ -3213,7 +3296,10 @@ class ActionManager():
             actor.SetVisibility(self.sketch_display['points'])
             self.history_mirror_point_actors[actor] = name
         state = sketch.constraint_status
+        unused_nodes = unused_spline_nodes(entities, empty_splines)
         for name, point in (state.points.items() if state is not None else ()):
+            if name in unused_nodes:
+                continue
             world = self.get_global_pos_in_sketch(point)
             actor = self.plotter.add_points(world, color=self._history_point_color(name, state, ('point', name) in selected_targets),
                                             point_size=7, pickable=True, render_points_as_spheres=True,
@@ -3326,11 +3412,15 @@ class ActionManager():
             if actor in self.history_segment_actors:
                 prop.SetLineWidth(3)
         self.sketch_annotations_callback(feature)
-        self.plotter.render()
+        if render:
+            self.plotter.render()
 
     def _begin_history_drag(self, extend=False, toggle=True):
         target = self._pick_history_selection(named_only=extend, include_references=True, by_segment=True,
                                               filtered=True, constraints=True)
+        if target and target[0] == 'constraint' and target[1] in self.history_constraint_labels:
+            self.select_history_constraint(target[1], extend=extend, toggle=extend and toggle)
+            return
         if target and target[0] == 'reference':
             if target[1] in self.history_link_actors:
                 target = 'link', self.history_link_actors[target[1]][0]
@@ -3340,14 +3430,9 @@ class ActionManager():
                 target = 'corner', corner
         self.history_drag_name = target[1] if not extend and target and target[0] in ('point', 'radius') else None
         self.history_drag_start = self.plotter.iren.get_event_position() if self.history_drag_name is not None else None
-        self.history_sliding_projector = None
-        self.history_sliding_graph = None
-        if isinstance(self.history_drag_name, str):
-            from UI.model.sketch_point_curve import curve_drag_projector
-            self.history_sliding_projector = curve_drag_projector(
-                self.history_edit_graph, self.history_edit_id, self.history_drag_name)
-            if self.history_sliding_projector is not None:
-                self.history_sliding_graph = self.history_edit_graph
+        if self.history_drag_name is not None:
+            from UI.model.sketch_point_drag import SketchPointDrag
+            self._point_drag = SketchPointDrag(self, self.history_drag_name)
         hits = [target] if target and target[0] in ('segment', 'entity', 'point', 'link', 'constraint', 'offset', 'corner', 'pattern') else []
         self._apply_history_selection_hits(hits, extend, toggle=extend and toggle)
 
@@ -3378,27 +3463,29 @@ class ActionManager():
                 nearest, best = name, distance
         return nearest
 
-    def _preview_history_drag(self, *args):
-        if self.history_drag_name is None or self.history_edit_id is None: return
-        try:
-            world = self._screen_to_sketch_plane()
-            state = self.history_edit_graph.results[self.history_edit_id].constraint_status
-            name = self.history_drag_name
-            if isinstance(name, tuple):
-                from UI.model.parametric_sketch import circle_radius_name
-                original = state.points[name[2]] + np.array([state.radii[circle_radius_name(name[1])], 0.])
-            else:
-                original = state.points[name]
-                projector = getattr(self, 'history_sliding_projector', None)
-                if projector is not None:
-                    if self.history_edit_graph is not self.history_sliding_graph:
-                        return
-                    world = self.get_global_pos_in_sketch(projector(self.get_local_pos_in_sketch(world)))
-            delta = world - self.get_global_pos_in_sketch(original)
-            self.history_point_actors[name].SetPosition(*delta)
+    def cancel_history_drag(self, *, render=True):
+        drag, self._point_drag = self._point_drag, None
+        self.history_drag_name = self.history_drag_start = None
+        if drag is None:
+            return False
+        drag.restore()
+        if render:
             self.plotter.render()
-        except (ValueError, KeyError):
-            pass
+        return True
+
+    def _preview_history_drag(self, *args):
+        drag = self._point_drag
+        if drag is None:
+            return
+        from OCP.Standard import Standard_Failure
+        if not drag.current():
+            self.cancel_history_drag()
+            return
+        try:
+            drag.preview()
+        except (ValueError, RuntimeError, Standard_Failure, KeyError):
+            drag.restore()
+        self.plotter.render()
 
     def _screen_to_sketch_plane(self):
         return self._screen_to_drawing_plane(self.active_center, self.active_normal)
@@ -3430,20 +3517,20 @@ class ActionManager():
         if getattr(self.sketch_modifier, 'command', None) in ('fit_tangent', 'fit_curvature', 'conic_rho', 'offset_edit', 'sketch_pattern', 'sketch_move'):
             self.sketch_modifier.release()
             return
-        name, self.history_drag_name = self.history_drag_name, None
-        start, self.history_drag_start = self.history_drag_start, None
-        projector, self.history_sliding_projector = getattr(self, 'history_sliding_projector', None), None
-        source_graph, self.history_sliding_graph = getattr(self, 'history_sliding_graph', None), None
-        if name is None or self.history_edit_id is None: return
+        drag, start = self._point_drag, self.history_drag_start
+        if drag is None:
+            return
+        name = drag.name
+        self.cancel_history_drag(render=False)
         try:
-            if projector is not None and self.history_edit_graph is not source_graph:
-                self.history_point_actors[name].SetPosition(0, 0, 0)
+            cursor = self.plotter.iren.get_event_position()
+            if not drag.current() or np.linalg.norm(np.subtract(cursor, start)) < 3:
                 self.plotter.render()
                 return
-            if start is not None and np.linalg.norm(np.asarray(self.plotter.iren.get_event_position()) - np.asarray(start)) < 3:
-                self.history_point_actors[name].SetPosition(0, 0, 0)
+            position = drag.position(cursor)
+            if np.linalg.norm(position - drag.original) <= 1e-8:
+                self.plotter.render()
                 return
-            position = self.get_local_pos_in_sketch(self._screen_to_sketch_plane())
             if isinstance(name, tuple):
                 from UI.model.sketch_drag import set_circle_radius
                 center = self.history_edit_graph.results[self.history_edit_id].constraint_status.points[name[2]]
@@ -3451,26 +3538,19 @@ class ActionManager():
                                                             float(np.linalg.norm(position - center)))
                 self.render_history_sketch()
                 self.status_callback('Circle radius updated. Finish the sketch to apply.')
-            elif projector is None:
+            elif drag.projector is None:
                 self.move_history_point(name, position)
             else:
                 from UI.model.sketch_drag import move_sketch_point
                 graph, sketch_id = self.history_edit_graph, self.history_edit_id
-                destination = projector(position)
-                if np.linalg.norm(destination - graph.results[sketch_id].constraint_status.points[name]) <= 1e-8:
-                    self.history_point_actors[name].SetPosition(0, 0, 0)
-                    self.plotter.render()
-                    return
-                candidate = move_sketch_point(graph, sketch_id, name, destination)
+                candidate = move_sketch_point(graph, sketch_id, name, position)
                 self.record_sketch_constraint_change(candidate)
                 self.history_edit_graph = candidate
                 self.render_history_sketch()
                 self.sketch_activity_callback()
                 self.status_callback('Point moved along the curve.')
         except Exception as exc:
-            if name in self.history_point_actors:
-                self.history_point_actors[name].SetPosition(0, 0, 0)
-                self.plotter.render()
+            self.plotter.render()
             self.status_callback(str(exc))
 
     def move_history_point(self, name, position):
@@ -3504,13 +3584,14 @@ class ActionManager():
         self.render_history_sketch()
         self.status_callback('Sketch point updated. Finish the sketch to apply.')
 
-    def merged_history_graph(self):
+    def merged_history_graph(self, *, draft=None):
         from copy import deepcopy
         from UI.model.sketch_capture import capture_sketch
         from UI.model.parametric_sketch import circle_radius_name
         feature_id = self.history_edit_id
         candidate = FeatureGraph.from_data(self.history_edit_graph.to_data(), previous=self.history_edit_graph)
-        draft = self.get_current_sketch_data()
+        if draft is None:
+            draft = self.get_current_sketch_data()
         aliases = {}
         new = capture_sketch(draft, self.active_center, self.u_axis, self.v_axis, point_aliases=aliases)
         if new['points'] or new['entities'] or new['constraints']:
@@ -3606,6 +3687,7 @@ class ActionManager():
         if candidate is None:
             candidate = self.merged_history_graph()
         sketch = self.get_current_sketch_data()
+        self._record_drawings(sketch, candidate)
         for actor in self.sketch_edge_actors: self.plotter.remove_actor(actor, render=False)
         self.sketch_edge_actors = []
         for tool in sketch['sketch_func']:
@@ -3616,7 +3698,8 @@ class ActionManager():
         if self.constraint_glyph_actor is not None:
             self.plotter.remove_actor(self.constraint_glyph_actor, render=False)
             self.constraint_glyph_actor = None
-        self.history_edit_graph = candidate
+        self._history_edit_graph = candidate
+        self._sketch_baseline = candidate.to_data()
         self.render_history_sketch()
 
     def _remove_insert_sketch_reference(self):
@@ -3633,7 +3716,9 @@ class ActionManager():
         feature_id = self.history_edit_id
         if candidate is None:
             candidate = self.merged_history_graph()
-        self.install_parametric_graph(candidate, allow_empty=True, component_sketch=feature_id)
+        self.install_parametric_graph(candidate, allow_empty=True, component_sketch=feature_id,
+                                      insert_at=self._insert_sketch_step)
+        self._insert_sketch_step = None
         self._auto_projected_source = None
         self._remove_insert_sketch_reference()
         self._sketch_hidden_body = None
@@ -3685,6 +3770,7 @@ class ActionManager():
         self._auto_projected_source = None
         self.sketch_editing = self.pending_sketch = False
         self.history_edit_id = self.history_edit_graph = self.history_drag_name = self.history_drag_start = None
+        self._insert_sketch_step = None
         self.sketch_annotations_callback(None)
         self._constraint_changes.clear()
         self._constraint_redos.clear()
@@ -4202,6 +4288,8 @@ class ActionManager():
                      if actor.GetVisibility() and actor.GetPickable())
 
     def _start_sketch(self, normal, center, *, x_dir=None):
+        self._constraint_changes.clear()
+        self._constraint_redos.clear()
         self._auto_projected_source = None
         self.selecting_sketch_plane = False
         self.plotter.disable_picking()
@@ -4219,7 +4307,7 @@ class ActionManager():
         self._clear_highlight()
         self.active_center = np.asarray(center, dtype=float)
         if self.auto_look_at_sketch:
-            self.align_camera_to_normal(normal)
+            self.align_camera_to_normal(normal, render=False)
         central_point = self.active_center
 
         self.activated_sketch_id = len(self.sketchs_data.keys()) + 1
@@ -4248,7 +4336,9 @@ class ActionManager():
         self.v_axis = np.cross(normal, self.u_axis)
         self.active_normal = normal
         self.active_center = np.array(central_point)
-        self.update_grid_lod()
+        self.update_grid_lod(render=False)
+        self.refresh_camera_clipping()
+        self.plotter.render()
         self.status_callback("Sketch active. Choose a drawing tool.")
         if auto_project:
             self._auto_project_displayed_coplanar_geometry(displayed_curves)
@@ -4282,7 +4372,7 @@ class ActionManager():
             self.status_callback(message)
 
     def update_grid_lod(self, *args, render=True):
-        """Extend the grid on zoom without changing its model-space spacing."""
+        """Adjust guide density without changing the model-space snap step."""
         if self.sketch_editing:
             self.redraw_grid(render=render)
 
@@ -4327,7 +4417,23 @@ class ActionManager():
         if not np.isfinite(step) or step <= 0. or not np.isfinite(scale) or scale <= 0.:
             clear()
             return
-        radius = int(np.ceil(min(250., max(10., scale * 2 / step))))
+        # A square grid of twice the vertical half-span ends inside wide
+        # windows. Cover the viewport diagonal, including an in-plane roll.
+        renderer = getattr(self.plotter, 'renderer', None)
+        width, height = renderer.GetSize() if isinstance(renderer, vtk.vtkRenderer) else (0, 0)
+        span = 2. * scale
+        if width > 0 and height > 0:
+            span = max(span, scale * np.hypot(width / height, 1.) + step)
+        if not np.isfinite(span):
+            clear()
+            return
+        # Thin out only the drawn guides. Every remaining line is still
+        # on the document lattice, including after panning and zooming.
+        minimum = max(span / 250., 8. * scale / height if height > 0 else 0.)
+        while step < minimum:
+            step *= 5.
+        radius = int(np.ceil(min(250., max(10., span / step))))
+        dense = height > 0 and step * height < 18. * scale
         offset = np.asarray(camera.focal_point) - origin
         with np.errstate(over='ignore', invalid='ignore'):
             center = np.array((np.dot(offset, u_axis), np.dot(offset, v_axis))) / step
@@ -4336,7 +4442,8 @@ class ActionManager():
             return
         u_center, v_center = (round(value) for value in center)
         light = self._light_sketch_canvas()
-        stamp = (radius, u_center, v_center, step, tuple(origin), tuple(u_axis), tuple(v_axis), light, using_spatial)
+        stamp = (radius, u_center, v_center, step, tuple(origin), tuple(u_axis), tuple(v_axis),
+                 light, using_spatial, dense)
         owned_actor = actor is not None and actor is self._sketch_grid_actor
         if owned_actor and stamp == self._sketch_grid_stamp:
             return
@@ -4357,7 +4464,10 @@ class ActionManager():
         # One cached actor for guides and axes. The world plane and snap
         # spacing do not change; only their contrast in the sketch changes.
         ink = np.empty((len(cells), 4), dtype=np.uint8)
-        ink[:] = (96, 100, 104, 49) if light else (154, 172, 190, 60)
+        ink[:] = (96, 100, 104, 15 if dense else 27) if light else (154, 172, 190, 17 if dense else 30)
+        major_alpha = 42 if light else 46
+        ink[0::2, 3][(u_center + offsets) % 5 == 0] = major_alpha
+        ink[1::2, 3][(v_center + offsets) % 5 == 0] = major_alpha
         ink[0::2][np.isclose(u_values, 0.)] = (87, 147, 80, 148)
         ink[1::2][np.isclose(v_values, 0.)] = (194, 89, 84, 156)
         grid.cell_data['sketch_grid_rgba'] = ink
@@ -4371,21 +4481,42 @@ class ActionManager():
         if render:
             self.plotter.render()
 
-    def align_camera_to_normal(self, normal):
-        """Разворачивает камеру лицом к нормали"""
-        n = np.array(normal)
-        
-        distance = 100 
-        self.plotter.camera.position = self.active_center + n * distance
-        self.plotter.camera.focal_point = self.active_center
-        if np.allclose(np.abs(n), [0, 0, 1]):
-            self.plotter.camera.up = (0, 1, 0)
-        else:
-            self.plotter.camera.up = (0, 0, 1)
-            
-        self.plotter.enable_parallel_projection()
-        self.plotter.reset_camera()
-        self.plotter.render()
+    def _active_sketch_bounds(self):
+        """Ignore the world axes, zoom-dependent grid and screen annotations."""
+        box = vtk.vtkBoundingBox()
+        for actor in self.history_edit_actors:
+            if isinstance(actor, vtk.vtkActor) and actor.GetVisibility() and actor.GetUseBounds():
+                bounds = actor.GetBounds()
+                if bounds is not None and vtk.vtkMath.AreBoundsInitialized(bounds):
+                    box.AddBounds(bounds)
+        if box.IsValid() and box.GetDiagonalLength() > 1e-9:
+            bounds = [0.] * 6
+            box.GetBounds(bounds)
+            return bounds
+        # A face sketch can use the solid for scale. On an empty datum
+        # plane, focus on its origin instead of the unrelated world triad.
+        for key in ('main_part', 'history_sketch_reference'):
+            body = self.plotter.actors.get(key)
+            if body is not None and body.GetVisibility():
+                return body.GetBounds()
+        center = list(self.active_center)
+        if box.IsValid():
+            box.GetCenter(center)
+        return [coordinate + sign * self.grid_step * 20.
+                for coordinate in center for sign in (-1, 1)]
+
+    def align_camera_to_normal(self, normal, *, render=True):
+        """Look squarely at the sketch and frame the editable geometry."""
+        n = np.asarray(normal, dtype=float)
+        camera = self.plotter.camera
+        with self.defer_camera_clipping():
+            camera.position = self.active_center + n * 100.
+            camera.focal_point = self.active_center
+            camera.up = (0, 1, 0) if np.allclose(np.abs(n), [0, 0, 1]) else (0, 0, 1)
+            self.plotter.enable_parallel_projection()
+            self.plotter.reset_camera(bounds=self._active_sketch_bounds(), render=False)
+        if render:
+            self.plotter.render()
         
     def _history_snap_points(self):
         sketch = self.history_edit_graph.results[self.history_edit_id]
@@ -5153,10 +5284,15 @@ class ActionManager():
     def install_parametric_graph(self, graph, record=True, reset_history=False, allow_empty=False,
                                  *, preserve_camera=False, component_new_body=False, component_sketch=None,
                                  initial_undo=None, modeling_mode_switch=False, component_datum=None,
-                                 component_sketch_redefinition=None, component_profile_extrude_edit=None):
+                                 component_sketch_redefinition=None, component_profile_extrude_edit=None,
+                                 insert_at=None, component_pose=False):
         from UI.model.component_graph import COMPONENT_CONTEXT_UNSUPPORTED, active_component_creation
+        from UI.model.history_marker import marker_after_change
 
         active_graph = self.parametric_graph
+        marker = getattr(self, 'marker_edit', None)
+        if reset_history:
+            self.marker_edit = marker = None
         if not reset_history and active_graph is not None and active_graph.design_intent != graph.design_intent:
             raise ValueError('An operation cannot change the active design type.')
         from UI.model.direct_document_mode import direct_document_root,finalize_direct_document_edit
@@ -5190,15 +5326,36 @@ class ActionManager():
                     active_graph, graph, component_profile_extrude_edit, active)
             if not (allowed_sketch or allowed_datum or allowed_redefinition or allowed_profile_edit):
                 raise ValueError(COMPONENT_CONTEXT_UNSUPPORTED)
+        previous_graph = marker.graph if marker is not None else active_graph
+        if marker is not None and record:
+            from UI.model.history_replay import replay_after_edit
+            if active_graph is not marker.prefix:
+                raise ValueError('The history marker changed. Start the operation again.')
+            graph = replay_after_edit(marker.graph, marker.step, graph)
+            allow_empty = True
+        # Ordinary edits arrive as a prefix. Timeline insertions, Undo, Redo
+        # and Compute All already supply a complete graph. Only display the
+        # prefix in either case, and record the complete document for Undo.
+        next_marker = marker
+        if marker is not None and graph is not marker.prefix:
+            insert_at = marker.step if marker.resume_step is None else marker.resume_step
+        if insert_at is not None:
+            next_marker = marker_after_change(previous_graph, insert_at, graph)
+            preserve_camera = True
+        document_graph = next_marker.graph if next_marker else graph
+        if next_marker is not None:
+            graph = next_marker.prefix
         solid = graph.latest_solid
         if solid is None and self.current_part is not None and not allow_empty:
             raise ValueError('The graph has no active solid result.')
         if active is not None and (reset_history or active_component_creation(graph, active) is None):
             self.active_component_occurrence = None
-        if not reset_history:
-            graph.inherit_body_materials(self.parametric_graph)
-        previous = self.parametric_graph.to_data() if self.parametric_graph is not None else None
-        if previous is not None and not reset_history and solid is self.current_part:
+        if not reset_history and marker is None:
+            document_graph.inherit_body_materials(active_graph)
+            if next_marker is not None:
+                graph.inherit_body_materials(document_graph)
+        previous = previous_graph.to_data() if previous_graph is not None else None
+        if marker is None and next_marker is None and previous is not None and not reset_history and solid is self.current_part:
             data = graph.to_data()
             decorations = ('parameter_annotations', 'body_materials')
             from UI.model.component_graph import same_model_after_component_edit
@@ -5238,7 +5395,9 @@ class ActionManager():
             visible_spatial = [feature_id for feature_id, actors in self.sketch_spatial_by_feature.items()
                                if any(self.object_visibility.intent(actor) for actor in actors)]
         if solid is not None:
-            if preserve_camera:
+            if component_pose and preserve_camera and marker is None and next_marker is None:
+                self.display_result(solid, fit_camera=False, component_pose=True)
+            elif preserve_camera:
                 self.display_result(solid, fit_camera=False)
             else:
                 self.display_result(solid)
@@ -5261,6 +5420,7 @@ class ActionManager():
             for feature_id in tuple(self.visible_datum_planes):
                 self.set_datum_plane_visible(feature_id, False)
         self.parametric_graph = graph
+        self.marker_edit = next_marker
         thread_scene = getattr(self, 'thread_scene', None)
         if thread_scene is None and any(feature.kind == 'thread' and feature.parameters.get('modeled') is False
                                         for feature in graph.features):
@@ -5277,7 +5437,7 @@ class ActionManager():
             self.graph_redo.clear()
             if baseline is not None:
                 self.graph_undo.append(baseline)
-        elif record and previous != graph.to_data():
+        elif record and previous != document_graph.to_data():
             self.graph_undo.append(previous)
             self.graph_redo.clear()
         self.undo_stack.clear()
@@ -5483,17 +5643,18 @@ class ActionManager():
 
     def delete_history_constraints(self, indices=None):
         if (not self.sketch_editing or self.history_edit_id is None or self.sketch_modifier is not None
-                or self.active_tool is not None or self.interaction_locked):
+                or self.active_tool is not None or self.interaction_locked or self.history_drag_name is not None
+                or self.history_dimension_drag is not None or self.history_dimension_editor_index is not None):
             return False
         if indices is None:
+            indices = [index for kind, index in self.history_selection_items if kind == 'constraint']
             offsets = [identifier for kind, identifier in self.history_selection_items if kind == 'offset']
-            if offsets:
+            if not indices and offsets:
                 if len(self.history_selection_items) != 1:
                     self.status_callback('Select one offset on its own before breaking its link.')
                     return False
                 return self.unlink_sketch_offset(offsets[0])
-            indices = [index for kind, index in self.history_selection_items if kind == 'constraint']
-            if not indices and self.hover_target is not None and self.hover_target[0] == 'constraint':
+            if not self.history_selection_items and self.hover_target is not None and self.hover_target[0] == 'constraint':
                 indices = [self.hover_target[1]]
         if not indices:
             return False
@@ -5511,14 +5672,6 @@ class ActionManager():
         self.status_callback('Selected sketch constraints removed.')
         return True
 
-    def record_sketch_constraint_change(self, candidate, *, before_graph=None):
-        before = (self.history_edit_graph if before_graph is None else before_graph).to_data()
-        if self._constraint_changes and self._constraint_changes[-1][1] != before:
-            self._constraint_changes.clear()
-        self._constraint_changes.append((before, candidate.to_data()))
-        self._constraint_changes[:] = self._constraint_changes[-32:]
-        self._constraint_redos.clear()
-
     def _restore_constraint_change(self, *, redo=False):
         source, target = ((self._constraint_redos, self._constraint_changes) if redo else
                           (self._constraint_changes, self._constraint_redos))
@@ -5527,8 +5680,7 @@ class ActionManager():
                 or self.history_dimension_editor_index is not None or self.history_dimension_drag is not None):
             return False
         before, after = source[-1]
-        # Other draft tools do not share this history stack. A snapshot must
-        # never replace unrelated edits made after the last constraint change.
+        # A stale snapshot must never overwrite an unrelated edit.
         graph, identity = self.history_edit_graph, self.history_edit_id
         existing, requested = (before, after) if redo else (after, before)
         if graph.to_data() != existing:
@@ -5542,7 +5694,11 @@ class ActionManager():
             change = None
         candidate = None if change is None else change.reuse_solved_graph(graph, identity, requested)
         if candidate is None:
-            candidate = FeatureGraph.from_data(requested, previous=graph)
+            try:
+                candidate = FeatureGraph.from_data(requested, previous=graph)
+            except (ValueError, RuntimeError) as error:
+                self.status_callback(str(error))
+                return False
         annotation = None
         if change is not None and change.preserves_scene(graph, candidate, identity):
             try:
@@ -5551,7 +5707,8 @@ class ActionManager():
                     self.document_units, precision=self.dimension_precision)
             except ValueError:
                 pass  # The ordinary redraw also handles an unavailable annotation.
-        self.history_edit_graph = candidate
+        self._history_edit_graph = candidate
+        self._sketch_baseline = requested
         target.append(source.pop())
         if annotation is not None:
             projection.update_annotation(change.index, annotation, kind=radial_display_kind(change.restored))
@@ -5560,21 +5717,21 @@ class ActionManager():
         else:
             self.history_selection = None
             self.render_history_sketch()
-        self.status_callback('Constraint change redone.' if redo else 'Constraint change undone.')
+        self.status_callback('Sketch edit redone.' if redo else 'Sketch edit undone.')
         return True
 
     def undo_solid(self):
         if self.interaction_locked:
             self.status_callback('Finish or cancel the current operation before changing model history.')
             return False
-        if self.sketch_editing and self._restore_constraint_change():
-            return True
-        if self.sketch_editing or self.selecting_sketch_plane or self.pending_sketch:
+        if self.sketch_editing:
+            return self._step_sketch_history()
+        if self.selecting_sketch_plane or self.pending_sketch:
             self.status_callback('Finish or cancel the current sketch before undo.')
             return False
         if self.parametric_graph is not None:
             if not self.graph_undo:
-                if len(self.parametric_graph.features) == 1 and self.parametric_graph.features[0].kind == 'frozen_body' and 'legacy_backup' in self.parametric_graph.features[0].parameters:
+                if self.marker_edit is None and len(self.parametric_graph.features) == 1 and self.parametric_graph.features[0].kind == 'frozen_body' and 'legacy_backup' in self.parametric_graph.features[0].parameters:
                     from UI.model.legacy_conversion import restore_snapshot
                     graph_data = self.parametric_graph.to_data()
                     body, undo, redo, timeline = restore_snapshot(self.parametric_graph)
@@ -5589,15 +5746,7 @@ class ActionManager():
                     return True
                 self.status_callback("Nothing to undo.")
                 return False
-            previous = self.parametric_graph.to_data()
-            target = FeatureGraph.from_data(self.graph_undo[-1], previous=self.parametric_graph)
-            self.install_parametric_graph(target, record=False, allow_empty=True)
-            if self.current_part is None:
-                sketch_id = next((item.id for item in reversed(target.features)
-                                  if item.kind == 'planar_sketch' and item.id in target.results), None)
-                if sketch_id: self.show_parametric_profiles(sketch_id)
-            self.graph_undo.pop()
-            self.graph_redo.append(previous)
+            self._restore_graph_edit(self.graph_undo, self.graph_redo)
             self.status_callback("Parametric edit undone.")
             return True
         entry = self.timeline.entries[self.timeline.cursor - 1] if self.timeline.cursor else None
@@ -5623,28 +5772,45 @@ class ActionManager():
         self.status_callback("Solid operation undone.")
         return True
 
+    def _restore_graph_edit(self, source, destination):
+        from UI.model.component_graph import ASSEMBLY_JOINT_KINDS
+        from UI.model.component_placement import COMPONENT_PLACEMENT_KINDS
+        from UI.model.history_marker import document_model
+
+        _, current = document_model(self)
+        previous = current.to_data()
+        # A pose change keeps the same model in view. Do not frame the whole
+        # assembly again when the user undoes or repeats a drag.
+        motion = ASSEMBLY_JOINT_KINDS | COMPONENT_PLACEMENT_KINDS
+        old, new = previous['features'], source[-1]['features']
+        pose_change = (old != new and [f for f in old if f['kind'] not in motion]
+                       == [f for f in new if f['kind'] not in motion])
+        target = FeatureGraph.from_data(source[-1], previous=current)
+        self.install_parametric_graph(target, record=False, allow_empty=True, preserve_camera=pose_change,
+                                      component_pose=pose_change)
+        if self.current_part is None:
+            visible = self.parametric_graph
+            sketch_id = next((item.id for item in reversed(visible.features)
+                              if item.kind == 'planar_sketch' and item.id in visible.results), None)
+            if sketch_id:
+                self.show_parametric_profiles(sketch_id)
+        source.pop()
+        destination.append(previous)
+
     def redo_solid(self):
         if self.interaction_locked:
             self.status_callback('Finish or cancel the current operation before changing model history.')
             return False
-        if self.sketch_editing and self._restore_constraint_change(redo=True):
-            return True
-        if self.sketch_editing or self.selecting_sketch_plane or self.pending_sketch:
+        if self.sketch_editing:
+            return self._step_sketch_history(redo=True)
+        if self.selecting_sketch_plane or self.pending_sketch:
             self.status_callback('Finish or cancel the current sketch before redo.')
             return False
         if self.parametric_graph is not None:
             if not self.graph_redo:
                 self.status_callback("Nothing to redo.")
                 return False
-            previous = self.parametric_graph.to_data()
-            target = FeatureGraph.from_data(self.graph_redo[-1], previous=self.parametric_graph)
-            self.install_parametric_graph(target, record=False, allow_empty=True)
-            if self.current_part is None:
-                sketch_id = next((item.id for item in reversed(target.features)
-                                  if item.kind == 'planar_sketch' and item.id in target.results), None)
-                if sketch_id: self.show_parametric_profiles(sketch_id)
-            self.graph_redo.pop()
-            self.graph_undo.append(previous)
+            self._restore_graph_edit(self.graph_redo, self.graph_undo)
             self.status_callback("Parametric edit redone.")
             return True
         if self.legacy_migration_redo is not None:
@@ -5675,15 +5841,30 @@ class ActionManager():
         self.status_callback("Solid operation redone.")
         return True
 
-    def display_result(self, part, *, fit_camera=True):
+    def display_result(self, part, *, fit_camera=True, component_pose=False):
         # Prepare the display mesh before committing or removing the existing scene.
-        pv_mesh = b123d_to_pro_mesh(part, 0.001, 0.05, capture_parameters=True)
+        # A newly closed torus can cost tens of thousands of display triangles.
+        # Use the converter's interactive angle on Delete, retaining chord
+        # tolerance, face IDs and UVs. The exact solid is never simplified.
+        angle = 0.1 if getattr(self, '_deleting_faces', False) else 0.05
+        pv_mesh = topology = None
+        if component_pose and self.current_part is not None and self._canonical_body_mesh is not None:
+            from UI.model.posed_display_mesh import posed_display_mesh
+            topology = self._cached_solid_topology()
+            pv_mesh = posed_display_mesh(self.current_part, part, self._canonical_body_mesh,
+                                        topology)
+        if pv_mesh is None:
+            topology = None
+            pv_mesh = b123d_to_pro_mesh(part, 0.001, angle, capture_parameters=True)
         if (thread_scene := getattr(self, 'thread_scene', None)) is not None:
             thread_scene.clear()
         self._clear_cad_pick_caches()
         self._clear_sketch_spatial_actors()
         self.clear_scene_selection(render=False)
         self.current_part = part
+        if topology is not None:
+            # The pose transform verified every face and its body index.
+            self._selection_body_groups = (part, *topology[1:])
         self.pending_sketch = False
         self.profile_selection_callback = None
         self.selecting_multiple_profiles = False

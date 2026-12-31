@@ -4991,6 +4991,10 @@ class FusionModifyFlowTest(unittest.TestCase):
         dialog = owner.active_operation_dialog
         self.assertEqual(dialog.windowTitle(), 'Extrude')
         self.assertEqual(dialog.indices, (0,))
+        self.assertEqual(dialog.distance.value(), 0.)
+        self.assertIsNone(dialog.result_shape)
+        dialog.distance.setValue(10.)
+        dialog.flush_preview()
         self.assertIsNotNone(dialog.result_shape, dialog.message.text())
         dialog.reject()
         self.assertFalse(manager.selected_profile_indices)
@@ -5000,6 +5004,8 @@ class FusionModifyFlowTest(unittest.TestCase):
         with patch.object(manager, '_pick_actor', return_value=picker):
             manager._on_click()
         dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.distance.value(), 0.)
+        dialog.distance.setValue(10.)
         dialog.accept()
         self.assertEqual(len(manager.graph_undo), 1)
         self.assertAlmostEqual(manager.current_part.volume, 40 * math.pi)

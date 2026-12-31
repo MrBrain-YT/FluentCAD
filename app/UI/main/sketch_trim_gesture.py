@@ -1,11 +1,11 @@
-"""Qt pointer stroke for consecutive native Trim picks and a single undo."""
-from math import ceil
+"""Qt pointer stroke for a Trim click followed by continuous curve crossings."""
+from math import dist
 
 from PySide6 import QtCore
 
 
 class SketchTrimGesture(QtCore.QObject):
-    STEP = 4.0  # logical pixels; smaller than the nominal viewport pick diameter
+    JITTER = 2.0  # logical pixels around a cut while the pointer is still there
 
     def __init__(self, view, manager, display_point, *, navigation_press=lambda _event: False):
         super().__init__(view)
@@ -13,6 +13,7 @@ class SketchTrimGesture(QtCore.QObject):
         self.navigation_press = navigation_press
         self.session = None
         self.last = None
+        self.guard_radius = 0.
         view.installEventFilter(self)
 
     def cancel(self):
@@ -20,23 +21,26 @@ class SketchTrimGesture(QtCore.QObject):
         # stroke, so it cannot click through into another tool.
         return self.session is not None and self.session.cancel_stroke()
 
-    def _pick(self, point):
-        if not self.view.rect().contains(point.toPoint()):
-            return
-        x, y = self.display_point(point)
+    def _cursor(self, point):
+        cursor = self.display_point(point)
         interactor = self.manager.plotter.iren.interactor
-        interactor.SetEventPosition(round(x), round(y))
-        self.session.apply()  # Re-pick after every successful graph/actor replacement.
+        interactor.SetEventPosition(round(cursor[0]), round(cursor[1]))
+        return cursor
+
+    def _advance(self, cursor, contact):
+        radius = self.JITTER * self.view.devicePixelRatioF()
+        # Leave a junction from the cut itself. A one-pixel overshoot and
+        # reversal would otherwise cross the surviving neighbour immediately.
+        at_end = (contact is not None and dist(contact, cursor) <= radius
+                  and self.session.near_trim_endpoint(contact, radius))
+        self.last = contact if at_end else cursor
+        self.guard_radius = radius if at_end else 0.
 
     def _sweep(self, point):
-        start = self.last
-        self.last = point
-        if start is None or start == point:
+        cursor = self._cursor(point)
+        if dist(self.last, cursor) <= self.guard_radius:
             return
-        delta = point - start
-        steps = max(1, min(192, ceil(max(abs(delta.x()), abs(delta.y())) / self.STEP)))
-        for step in range(1, steps + 1):
-            self._pick(start + delta * (step / steps))
+        self._advance(cursor, self.session.sweep_stroke(self.last, cursor))
 
     def eventFilter(self, watched, event):
         if watched is not self.view:
@@ -54,18 +58,24 @@ class SketchTrimGesture(QtCore.QObject):
                 return False
             if (event.button() == QtCore.Qt.LeftButton and getattr(active, 'command', None) == 'trim'
                     and manager.sketch_editing and not manager.interaction_locked
+                    and self.view.rect().contains(event.position().toPoint())
                     and not getattr(manager, 'viewport_navigation_mode', None) and not event.modifiers() & ctrl
                     and active.begin_stroke()):
-                self.session, self.last = active, event.position()
+                self.session = active
                 self.view.setFocus(QtCore.Qt.MouseFocusReason)
-                self._pick(self.last)
+                cursor = self._cursor(event.position())
+                self._advance(cursor, cursor if active.apply() else None)
                 return True
         if self.session is None:
             return False
-        if kind == QtCore.QEvent.MouseMove and event.buttons() & QtCore.Qt.LeftButton:
+        if kind == QtCore.QEvent.MouseMove:
+            if not event.buttons() & QtCore.Qt.LeftButton:
+                self.cancel()
+                self.session = self.last = None
+                return False
             if manager.sketch_modifier is self.session and self.session.stroke_base is not None:
                 if event.modifiers() & ctrl:
-                    self.last = event.position()
+                    self._advance(self._cursor(event.position()), None)
                 else:
                     self._sweep(event.position())
             return True

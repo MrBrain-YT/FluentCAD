@@ -105,27 +105,39 @@ class PanelTabNavigation(QtCore.QObject):
         self.dialog=self.footer=self.scroll=self.app=None
 
     def eventFilter(self,watched,event):
-        if (self.dialog is None or not isValid(self.dialog) or not self.dialog.isVisible()
-                or event.type()!=QtCore.QEvent.KeyPress
+        if (event.type()!=QtCore.QEvent.KeyPress
                 or event.key() not in (QtCore.Qt.Key_Tab,QtCore.Qt.Key_Backtab)
                 or event.modifiers()&~QtCore.Qt.ShiftModifier
+                or self.dialog is None or not isValid(self.dialog)
                 or QtWidgets.QApplication.activePopupWidget() is not None):
             return False
+        title = getattr(self.parent(), 'title', None)
+        collapsed = title is not None and title.isVisible() and not title.isChecked()
+        if not collapsed and not self.dialog.isVisible():
+            return False
         focus=QtWidgets.QApplication.focusWidget()
-        if not (_contains(self.dialog,focus) or _contains(self.footer,focus)):
+        if not (_contains(self.dialog,focus) or _contains(self.footer,focus) or focus is title):
             return False
         if isinstance(focus,(QtWidgets.QTextEdit,QtWidgets.QPlainTextEdit)) and not focus.tabChangesFocus():
             return False  # preserve literal tab input in multiline text editors
-        fields=panel_focus_fields(self.dialog,self.footer)
+        # A collapsed card still owns its disclosure and pinned actions.
+        fields = panel_focus_fields(title if collapsed else self.dialog, self.footer)
         if not fields:
             return False
         current=next((i for i,widget in enumerate(fields) if _contains(widget,focus)),None)
         backward=event.key()==QtCore.Qt.Key_Backtab or bool(event.modifiers()&QtCore.Qt.ShiftModifier)
+        if current is None and focus is title:
+            current = 0 if backward else -1
         if current is None:
             # Unknown custom focus widget: let Qt handle its own editing.
             return False
         target=fields[(current+(-1 if backward else 1))%len(fields)]
         target.setFocus(QtCore.Qt.BacktabFocusReason if backward else QtCore.Qt.TabFocusReason)
-        if self.scroll is not None and self.scroll.widget() is not None and _contains(self.scroll.widget(),target):
-            self.scroll.ensureWidgetVisible(target,8,8)
+        # Reveal inner editors first, then the part of the outer form that
+        # contains the newly focused control. Leave the fixed actions in place.
+        ancestor = target.parentWidget()
+        while ancestor is not None and ancestor is not self.parent():
+            if isinstance(ancestor, QtWidgets.QScrollArea):
+                ancestor.ensureWidgetVisible(target, 8, 8)
+            ancestor = ancestor.parentWidget()
         return True

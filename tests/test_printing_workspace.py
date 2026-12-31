@@ -144,7 +144,7 @@ class PrintingWorkspaceTest(unittest.TestCase):
         self.assertTrue(owner.timeline_strip.isHidden())
         self.launch.assert_called_once_with(str(self.exe), [], str(self.exe.parent))
         owner.refresh_workspace_menu()
-        next(a for a in owner.workspace_switcher.menu().actions() if a.text() == 'Design').trigger()
+        next(a for a in owner.workspace_switcher.menu().actions() if a.text() == 'Solid').trigger()
         self.assertTrue(printing.isHidden())
         self.assertTrue(printing.toolbar.isHidden())
         self.assertFalse(owner.render_container.isHidden())

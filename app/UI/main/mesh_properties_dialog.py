@@ -23,7 +23,8 @@ class MeshPropertiesDialog(QtWidgets.QDialog):
         self.properties.header().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
         self.properties.header().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
         self.properties.header().setStretchLastSection(False)
-        self.properties.setMinimumWidth(400)
+        # Leave space for the panel margins and vertical scrollbar when docked.
+        self.properties.setMinimumWidth(350)
         def fmt(values, separator=' × '):
             return separator.join(f'{value / scale:.6g}' for value in values) + f' {unit}'
 
@@ -43,6 +44,8 @@ class MeshPropertiesDialog(QtWidgets.QDialog):
         )
         for label, value in rows:
             item = QtWidgets.QTreeWidgetItem(self.properties, (text(label), value))
+            item.setToolTip(0, text(label))
+            item.setToolTip(1, value)
             item.setTextAlignment(1, QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
         layout.addWidget(self.properties, 1)
         if report.issues:

@@ -66,7 +66,7 @@ class ComponentPositionPreview:
             self.plotter.render()
         return True
 
-    def restore(self, *, restore_clipping=True):
+    def restore(self, *, restore_clipping=True, render=True):
         active = self.display.source is not None
         same = self.current()
         self.mesh_preview.restore()
@@ -84,7 +84,7 @@ class ComponentPositionPreview:
                     self.camera.SetClippingRange(*self.clip)
                 finally:
                     self.manager._adjusting_clipping = was_adjusting
-            if active:
+            if active and render:
                 self.plotter.render()
         self.offset, self.symbols = None, ()
 
@@ -129,6 +129,14 @@ class ComponentPositionSetPreview(ComponentPositionPreview):
         if not moving:
             self.restore()
             return True
+        poses = dict(zip(self.mesh_occurrences, locations, strict=True)) if self.mesh_occurrences else {}
+        return self.show_locations(offsets, locations, poses, render=render)
+
+    def show_locations(self, offsets, locations, poses, *, render=True):
+        """Reuse the display partition while the underlying joint pose changes."""
+        if not self.available():
+            self.restore()
+            return False
         if not self.display.prepare_groups(self.source, self.groups, self.keys, self.hidden_indices()):
             self.restore()
             return False
@@ -141,7 +149,6 @@ class ComponentPositionSetPreview(ComponentPositionPreview):
                     actor.SetVisibility(False)
             transforms = {key: display_location_matrix(location)
                           for key, location in zip(self.keys, locations, strict=True)}
-            poses = dict(zip(self.mesh_occurrences, locations, strict=True)) if self.mesh_occurrences else {}
             if not self.display.apply_group_matrices(transforms) or not self.mesh_preview.update(poses):
                 self.restore()
                 return False

@@ -5,7 +5,10 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from math import isfinite
 
-from UI.model.component_graph import DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, REMOVE_KINDS, ComponentAssignment, ComponentCreation, component_projection
+from UI.model.component_graph import (
+    DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, MAX_COMPONENT_NESTING, PARENT_COMPONENT, REMOVE_KINDS,
+    ComponentAssignment, ComponentCreation, component_projection,
+)
 from UI.model.remove_objects import stops_solid_history
 from UI.model.component_rigid_motion import RootRigidMotion
 import build123d as cad
@@ -19,7 +22,9 @@ RIGID_POSITION_SET_KIND = 'component_rigid_position_set'
 COMPONENT_PLACEMENT_KINDS = frozenset({PLACEMENT_KIND, POSITION_SET_KIND, RIGID_POSITION_SET_KIND})
 MAX_POSITION_COMPONENTS = 12
 _MAX_OFFSET = 1_000_000
-_INPUT_PARENT = frozenset({'primitive', 'frozen_body', 'move', *REMOVE_KINDS, LINKED_KIND, EXTERNAL_KIND, DETACHED_KIND, *COMPONENT_PLACEMENT_KINDS})
+_INPUT_PARENT = frozenset({'primitive', 'frozen_body', 'move', 'fillet', 'rectangular_pattern',
+                           'circular_pattern', 'feature_pattern', *REMOVE_KINDS, LINKED_KIND,
+                           EXTERNAL_KIND, DETACHED_KIND, *COMPONENT_PLACEMENT_KINDS})
 _PROFILE_PARENT = frozenset({'extrude', 'revolve', 'loft', 'sweep'})
 
 
@@ -64,14 +69,20 @@ def placement_arguments(args, *, allow_stationary=False, allow_local=False):
     return component, occurrence, members, prior, vector
 
 
-def position_set_arguments(args):
+def position_set_arguments(args, *, group=False, nested=()):
+    """Only group plans or saved rows referencing native children may exceed the root limit."""
     if not isinstance(args, dict) or set(args) != {'placements'}:
         raise ValueError('Invalid component position set.')
     rows = args['placements']
-    if not isinstance(rows, list) or not 2 <= len(rows) <= MAX_POSITION_COMPONENTS:
+    if not isinstance(rows, list) or not 2 <= len(rows) <= MAX_PATTERN_BODIES:
         raise ValueError('Select 2 to 12 independent root components.')
     entries = tuple(placement_arguments(row, allow_stationary=True) for row in rows)
+    group = group or any(entry[0] in nested for entry in entries)
+    if not group and len(entries) > MAX_POSITION_COMPONENTS:
+        raise ValueError('Select 2 to 12 independent root components.')
     _validate_disjoint(entries)
+    if group and any(entry[-1] != entries[0][-1] for entry in entries):
+        raise ValueError('All members of a rigid group need the same translation.')
     if any(not has_offset(entry[-1]) and any(entry[-1]) for entry in entries):
         raise ValueError('A stationary component needs a zero offset.')
     if not any(has_offset(entry[-1]) for entry in entries):
@@ -113,7 +124,7 @@ def rigid_position_set_arguments(args):
 def placement_dependencies(args):
     if 'placements' in args:
         rows = args.get('placements')
-        return set().union(*(_single_dependencies(row) for row in rows[:MAX_POSITION_COMPONENTS]
+        return set().union(*(_single_dependencies(row) for row in rows[:MAX_PATTERN_BODIES]
                              if isinstance(row, dict))) if isinstance(rows, list) else set()
     return _single_dependencies(args)
 
@@ -147,14 +158,14 @@ def _component(results, creation_id):
     return creation
 
 
-def _members(features, results, definition, body_names, *, descendants=None):
-    from types import SimpleNamespace
+def _members(features, results, definition, body_names, *, descendants=None, records=None):
     from UI.model.component_graph import descendant_components
     from UI.model.component_ground import active_grounds, grounded_descendants
 
-    records, _ = component_projection(SimpleNamespace(features=features, results=results))
-    actual = descendant_components(records, definition)
+    if records is None:
+        records, _ = component_projection(SimpleNamespace(features=features, results=results))
     if descendants is not None:
+        actual = descendant_components(records, definition)
         if not set(descendants) <= set(actual):
             raise ValueError('The child component hierarchy changed.')
         selected = {key: actual[key] for key in descendants}
@@ -178,55 +189,61 @@ def _members(features, results, definition, body_names, *, descendants=None):
     return witnesses
 
 
-def placement_world_transform(features, results, source, occurrence):
-    """Compose authored motions only; this does not infer a definition origin."""
-    from UI.model.mesh_component_motion import MESH_COMPONENT_POSE, MeshOccurrencePose
-
-    order = {feature.id: index for index, feature in enumerate(features)}
-    definitions = {feature.id: feature for feature in features}
-    mesh_step = next((feature for feature in reversed(features)
-                      if not feature.suppressed and feature.kind == MESH_COMPONENT_POSE
-                      and feature.parameters.get('occurrence') == occurrence), None)
-    if mesh_step is not None:
-        mesh_base = results.get(mesh_step.id)
-        if not isinstance(mesh_base, MeshOccurrencePose):
-            raise ValueError('The prior mesh component position changed. Review the move again.')
-        mesh_position = order[mesh_step.id]
-    else:
-        mesh_base, mesh_position = None, -1
-    previous = None
-    motions = []
+def _placement_history(features, results, source):
+    """Audit the shared solid ancestry once, even for a large group."""
+    definitions = {feature.id: (index, feature) for index, feature in enumerate(features)}
+    history = {}
     seen = set()
     while source is not None:
         if source in seen:
             raise ValueError('Invalid cycle in the component aggregate ancestry.')
         seen.add(source)
-        feature = definitions.get(source)
+        index, feature = definitions.get(source, (None, None))
         if feature is None or not _solid(results.get(source)):
             raise ValueError('The component aggregate ancestry is unavailable.')
         kind, args = feature.kind, feature.parameters
-        if kind in COMPONENT_PLACEMENT_KINDS and order[source] > mesh_position:
+        if kind in COMPONENT_PLACEMENT_KINDS:
             rows = (args,) if kind == PLACEMENT_KIND else args['placements']
-            row = next((row for row in rows if row['occurrence'] == occurrence), None)
-            if row is not None:
-                previous = previous or source
-                motion = (RootRigidMotion.from_data(row['motion']).location()
-                          if kind == RIGID_POSITION_SET_KIND else cad.Pos(*row['translation']))
-                motions.append((motion, kind == PLACEMENT_KIND and row.get('space') == 'component'))
+            for row in rows:
+                history.setdefault(row['occurrence'], []).append((index, source, kind, row))
         if kind in _INPUT_PARENT:
             source = feature.input_id
         elif kind in _PROFILE_PARENT:
             source = args.get('base_id')
         else:
             raise ValueError(f'Translate Component does not yet support {kind} in the aggregate history.')
-    pose = mesh_base.location if mesh_base is not None else cad.Location()
-    if previous is None and mesh_base is not None:
-        previous = mesh_step.id
-    for motion, local in reversed(motions):
+    return history
+
+
+def _authored_transform(features, results, history, occurrence):
+    from UI.model.mesh_component_motion import MESH_COMPONENT_POSE, MeshOccurrencePose
+
+    mesh_position = next((i for i in reversed(range(len(features)))
+                          if features[i].kind == MESH_COMPONENT_POSE and not features[i].suppressed
+                          and features[i].parameters.get('occurrence') == occurrence), -1)
+    previous, pose = None, cad.Location()
+    if mesh_position >= 0:
+        previous = features[mesh_position].id
+        mesh_base = results.get(previous)
+        if not isinstance(mesh_base, MeshOccurrencePose):
+            raise ValueError('The prior mesh component position changed. Review the move again.')
+        pose = mesh_base.location
+    for index, identity, kind, row in reversed(history.get(occurrence, ())):
+        if index <= mesh_position:
+            continue
+        previous = identity
+        motion = (RootRigidMotion.from_data(row['motion']).location()
+                  if kind == RIGID_POSITION_SET_KIND else cad.Pos(*row['translation']))
+        local = kind == PLACEMENT_KIND and row.get('space') == 'component'
         pose = pose * motion if local else motion * pose
     if not all(isfinite(value) for value in pose.position):
         raise ValueError('The component placement is outside the supported range.')
     return previous, pose
+
+
+def placement_world_transform(features, results, source, occurrence):
+    """Compose authored motions only; this does not infer a definition origin."""
+    return _authored_transform(features, results, _placement_history(features, results, source), occurrence)
 
 
 def placement_pose(features, results, source, occurrence):
@@ -345,6 +362,7 @@ class PositionMember:
 class PositionSetPlan:
     source: str
     members: tuple[PositionMember, ...]
+    group: bool = False
 
     def arguments(self, offsets):
         if len(offsets) != len(self.members):
@@ -353,7 +371,7 @@ class PositionSetPlan:
         rows = [member.arguments(offset if has_offset(offset) else (0., 0., 0.))
                 for member, offset in zip(self.members, checked, strict=True)]
         args = {'placements': rows}
-        position_set_arguments(args)
+        position_set_arguments(args, group=self.group)
         return args
 
 
@@ -370,28 +388,95 @@ def rigid_arguments(plan, motions):
     return args
 
 
-def _independent_member(records, features, results, source, names, creation_id):
-    creation = _component(records, creation_id)
-    definition = creation.definition.identity
-    # Native component assignments are witnessed for these ordinary created
-    # root occurrences only. External/linked placements have different poses.
-    feature = next((feature for feature in features if feature.id == creation_id), None)
-    if feature is None or feature.kind != 'component_create':
-        raise ValueError('Choose independent components created in this design.')
-    if sum(record.definition.identity == definition for record in records.values()) != 1:
-        raise ValueError('Translate is not yet supported for a shared component definition.')
-    occurrence = creation.occurrence.identity
-    from UI.model.component_pin import require_not_pinned
+def _group_children(records, owners, native, grounds, roots, moving_names):
+    """Find the independent carrier of each required body under a selected root."""
+    by_definition = {record.definition.identity: key for key, record in records.items()}
+    children = set()
+    for name in moving_names:
+        key = carrier = by_definition.get(owners.get(name))
+        for _ in range(MAX_COMPONENT_NESTING):
+            if key in roots:
+                break
+            parent = native.get(key)
+            if (parent not in records or key not in records
+                    or records[key].occurrence.owner_definition_id != records[parent].definition.identity):
+                raise ValueError('A moving body does not belong to the selected component hierarchy.')
+            # A grounded chain needs one row, even if its first independent
+            # parent owns no geometry of its own.
+            if key == carrier and key in grounds:
+                carrier = parent
+            key = parent
+        if key not in roots:
+            raise ValueError('The moving component hierarchy exceeds the supported nesting limit.')
+        if carrier not in roots:
+            children.add(carrier)
+    return tuple(key for key in records if key in children)
 
-    require_not_pinned(features, results, (occurrence,))
-    witnesses = _members(features, results, definition, names)
-    prior, origin = placement_pose(features, results, source, occurrence)
-    return PositionMember(creation_id, occurrence, creation.definition.name, tuple(sorted(witnesses.items())),
-                          tuple(i for i, name in enumerate(names) if name in witnesses), prior, origin)
+
+def _position_members(features, results, source, names, occurrences, moving_names=None):
+    from UI.model.component_ground import active_grounds
+    from UI.model.component_pin import guard_pinned_body_move, require_not_pinned
+
+    if len(names) > MAX_PATTERN_BODIES:
+        raise ValueError('Position sets support assemblies of up to 100 solid bodies.')
+    records, owners = component_projection(SimpleNamespace(features=features, results=results))
+    by_occurrence = {entry.occurrence.identity: key for key, entry in records.items()}
+    if any(occurrence not in by_occurrence for occurrence in occurrences):
+        raise ValueError('A selected component is no longer active.')
+    roots = tuple(by_occurrence[occurrence] for occurrence in occurrences)
+    for key in roots:
+        _component(records, key)
+    native = {step.id: step.parameters.get(PARENT_COMPONENT) for step in features if step.kind == 'component_create'}
+    keys = roots
+    if moving_names is not None:
+        if (not 2 <= len(roots) <= MAX_POSITION_COMPONENTS or not isinstance(moving_names, (set, frozenset))
+                or not moving_names or not moving_names <= set(names) or len(names) != len(results[source].solids())):
+            raise ValueError('The rigid group needs active root components and their original bodies.')
+        keys += _group_children(records, owners, native, active_grounds(features, results), roots, moving_names)
+    require_not_pinned(features, results, (records[key].occurrence.identity for key in keys))
+    counts = Counter(record.definition.identity for record in records.values())
+    history = _placement_history(features, results, source)
+    members = []
+    occupied = set()
+    for key in keys:
+        creation = records[key]
+        definition = creation.definition.identity
+        if key not in native:
+            raise ValueError('Choose independent components created in this design.')
+        if counts[definition] != 1:
+            raise ValueError('Translate is not yet supported for a shared component definition.')
+        witnesses = _members(features, results, definition, names, records=records)
+        if (moving_names is not None
+                and any(owners.get(name) == definition and name not in moving_names for name in witnesses)):
+            raise ValueError('A rigid group cannot translate only part of a component.')
+        indices = tuple(i for i, name in enumerate(names) if name in witnesses)
+        if occupied.intersection(indices):
+            raise ValueError('Selected component occurrences and their bodies must be distinct.')
+        occupied.update(indices)
+        occurrence = creation.occurrence.identity
+        prior, frame = _authored_transform(features, results, history, occurrence)
+        members.append(PositionMember(key, occurrence, creation.definition.name, tuple(sorted(witnesses.items())),
+                                      indices, prior, tuple(frame.position)))
+    if moving_names is not None:
+        if not moving_names <= {names[i] for i in occupied}:
+            raise ValueError('Rigid group membership changed. No bodies were moved.')
+        guard_pinned_body_move(features, results, names, occupied)
+    return tuple(members)
 
 
 def prepare_position_set(graph, occurrences, *, allow_single=False):
     """Resolve every selected Browser occurrence against one input aggregate."""
+    return _prepare_position_set(graph, occurrences, allow_single)
+
+
+def prepare_group_position_set(graph, occurrences, moving_names) -> PositionSetPlan:
+    """Keep the anchor and followers first, then add only required independent descendants."""
+    if moving_names is None:
+        raise ValueError('A rigid group needs its original body identities.')
+    return _prepare_position_set(graph, occurrences, False, moving_names)
+
+
+def _prepare_position_set(graph, occurrences, allow_single, moving_names=None):
     minimum = 1 if allow_single else 2
     if (not isinstance(occurrences, (list, tuple)) or not minimum <= len(occurrences) <= MAX_POSITION_COMPONENTS
             or any(not _identity(value) for value in occurrences) or len(set(occurrences)) != len(occurrences)):
@@ -400,50 +485,45 @@ def prepare_position_set(graph, occurrences, *, allow_single=False):
     source = graph.latest_solid_id
     if source is None:
         raise ValueError('The component has no active solid aggregate.')
-    records, _ = component_projection(graph)
-    by_occurrence = {entry.occurrence.identity: key for key, entry in records.items()}
     names = graph.body_names.get(source, ())
-    if len(names) > MAX_PATTERN_BODIES:
-        raise ValueError('Position sets support assemblies of up to 100 solid bodies.')
-    members = []
-    occupied = set()
-    for occurrence in occurrences:
-        if occurrence not in by_occurrence:
-            raise ValueError('A selected component is no longer active.')
-        member = _independent_member(records, graph.features, graph.results, source, names,
-                                     by_occurrence[occurrence])
-        if occupied.intersection(member.indices):
-            raise ValueError('Selected component occurrences and their bodies must be distinct.')
-        occupied.update(member.indices)
-        members.append(member)
-    return PositionSetPlan(source, tuple(members))
+    members = _position_members(graph.features, graph.results, source, names, occurrences, moving_names)
+    return PositionSetPlan(source, members, group=moving_names is not None)
 
 
 def build_component_position_set(feature, prefix, results, body_names, seen):
     rigid = feature.kind == RIGID_POSITION_SET_KIND
-    entries = (rigid_position_set_arguments if rigid else position_set_arguments)(feature.parameters)
+    # Native group captures use ordinary translation rows. Only an authored
+    # child row can extend a set beyond the Browser's independent root limit.
+    nested = {step.id for step in prefix if step.kind == 'component_create' and PARENT_COMPONENT in step.parameters}
+    entries = (rigid_position_set_arguments(feature.parameters) if rigid else
+               position_set_arguments(feature.parameters, nested=nested))
     if not placement_dependencies(feature.parameters).issubset(seen - {feature.id}):
         raise ValueError('A component placement dependency is missing or occurs later in the Timeline.')
     source = feature.input_id
     if source is None or source != _preceding_solid(prefix, results):
         return None, 'Position set no longer follows the current solid aggregate.'
     names = body_names.get(source, ())
-    records, _ = component_projection(SimpleNamespace(features=prefix, results=results))
+    roots = tuple(entry[1] for entry in entries if rigid or entry[0] not in nested)
+    moving_names = None
+    if len(roots) != len(entries):
+        moving_names = {name for entry in entries for name in entry[2]}
     placements = {}
-    for creation_id, occurrence, recorded, previous, offset in entries:
-        try:
-            member = _independent_member(records, prefix, results, source, names, creation_id)
-            if member.occurrence != occurrence:
+    try:
+        members = _position_members(prefix, results, source, names, roots, moving_names)
+        if len(members) != len(entries):
+            raise ValueError('Rigid group membership changed. No bodies were moved.')
+        for member, (creation_id, occurrence, recorded, previous, offset) in zip(members, entries, strict=True):
+            if member.creation_id != creation_id or member.occurrence != occurrence:
                 raise ValueError('A destination occurrence changed. No bodies were moved.')
             if dict(member.witnesses) != recorded:
                 raise ValueError('Component ownership changed. No bodies were moved.')
             if member.prior != previous:
                 raise ValueError('A previous component placement is no longer on this aggregate branch.')
-        except ValueError as exc:
-            return None, str(exc)
-        if (not offset.is_stationary()) if rigid else has_offset(offset):
-            transform = offset.location() if rigid else cad.Pos(*offset)
-            placements.update((index, transform) for index in member.indices)
+            if (not offset.is_stationary()) if rigid else has_offset(offset):
+                transform = offset.location() if rigid else cad.Pos(*offset)
+                placements.update((index, transform) for index in member.indices)
+    except ValueError as exc:
+        return None, str(exc)
     original = results[source]
     output = place_body_groups(original, placements)
     if (len(output.solids()) != len(names)

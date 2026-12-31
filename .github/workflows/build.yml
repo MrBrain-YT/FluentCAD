@@ -130,6 +130,8 @@ jobs:
           --add-data "app/UI/images/splash.png:UI/images"
           --add-data "app/UI/images/fluentcad.svg:UI/images"
           --add-data "app/UI/images/slicer:UI/images/slicer"
+          --add-data "app/UI/images/controls:UI/images/controls"
+          --add-data "app/UI/images/tools:UI/images/tools"
           --add-data "example:example"
           --add-data "integrations/fusion_archive/FluentCADArchive.py:integrations/fusion_archive"
           --add-data "integrations/fusion_archive/Sketch.layout:integrations/fusion_archive"

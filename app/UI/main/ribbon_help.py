@@ -4,6 +4,7 @@ from html import escape
 
 from PySide6 import QtCore, QtGui, QtSvg, QtWidgets
 from UI.main.ribbon_help_geometry import DIAGRAMS as _NATIVE_DIAGRAMS, HELP as _NATIVE_HELP
+from UI.main.ribbon_language import RUSSIAN
 
 
 # Each diagram highlights the input in blue and the resulting geometry in grey.
@@ -138,7 +139,7 @@ def _clip(key, scale):
     return bytes(buffer.data().toBase64()).decode('ascii')
 
 
-def ribbon_help_html(action, locale, scale=1):
+def ribbon_help_html(action, locale, scale=1, *, variants=False):
     key = action.property('toolKey')
     if key not in _HELP:
         return None
@@ -147,6 +148,9 @@ def ribbon_help_html(action, locale, scale=1):
     shortcut = action.property('shortcutLabel')
     if shortcut:
         title += ' · ' + escape(shortcut)
+    if variants:
+        hint = 'Right-click for variants'
+        description += '<br><i>' + (RUSSIAN[hint] if locale == 'Russian' else hint) + '</i>'
     return (f'<qt><table width="250" cellpadding="3"><tr><td><b>{title}</b></td></tr>'
             f'<tr><td>{escape(description)}</td></tr><tr><td>'
             f'<img width="250" height="120" src="data:image/png;base64,{_clip(key, scale)}">'
@@ -155,7 +159,8 @@ def ribbon_help_html(action, locale, scale=1):
 
 def show_ribbon_help(widget, action, point, bounds, locale):
     if action.isEnabled():
-        markup = ribbon_help_html(action, locale, 2 if widget.devicePixelRatioF() > 1 else 1)
+        markup = ribbon_help_html(action, locale, 2 if widget.devicePixelRatioF() > 1 else 1,
+                                  variants=widget.property('hasVariants'))
         if markup:
             QtWidgets.QToolTip.showText(point, markup, widget, bounds)
             return True

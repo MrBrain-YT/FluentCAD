@@ -5,8 +5,9 @@ from itertools import groupby
 from PySide6 import QtCore
 
 from UI.main.timeline_widget import (
-    COMPONENT_SWATCH_ROLE, ERROR_ROLE, FILTER_HIDDEN_ROLE, GROUP_ALERT_ROLE,
-    GROUP_BOUNDARY_ROLE, GROUP_RANGE_ROLE, GROUP_ROLE, GROUP_STATUS_ROLE, TIMELINE_BASE_TOOLTIP_ROLE, WARNING_ROLE,
+    COMPONENT_NAMES_ROLE, COMPONENT_SWATCH_ROLE, ERROR_ROLE, FILTER_HIDDEN_ROLE, GROUP_ALERT_ROLE,
+    GROUP_BOUNDARY_ROLE, GROUP_DIAGNOSTIC_ROLE, GROUP_NAME_ROLE, GROUP_RANGE_ROLE, GROUP_ROLE,
+    GROUP_STATUS_ROLE, TIMELINE_BASE_TOOLTIP_ROLE, WARNING_ROLE, timeline_tooltip,
 )
 from UI.model.timeline_component_scope import Affiliation
 
@@ -33,23 +34,22 @@ def apply_timeline_view(widget, features, groups, scope, *, active=None, filter_
     with QtCore.QSignalBlocker(widget):
         for _row, item, key, group in rows:
             item.setData(GROUP_ROLE, None)
+            item.setData(GROUP_NAME_ROLE, None)
             item.setData(GROUP_STATUS_ROLE, None)
             item.setData(GROUP_BOUNDARY_ROLE, None)
             item.setData(GROUP_RANGE_ROLE, None)
             item.setData(GROUP_ALERT_ROLE, None)
+            item.setData(GROUP_DIAGNOSTIC_ROLE, None)
             item.setData(FILTER_HIDDEN_ROLE, key in blocked_by_filter)
             item.setData(COMPONENT_SWATCH_ROLE, list(scope.swatches(key)) if swatches else None)
             item.setHidden(key in blocked_by_filter)
             item.setText(item.data(QtCore.Qt.UserRole + 1) or item.text())
-            tooltip = item.data(TIMELINE_BASE_TOOLTIP_ROLE)
-            if tooltip is None:
-                tooltip = item.toolTip()
-                item.setData(TIMELINE_BASE_TOOLTIP_ROLE, tooltip)
-            if scope.affiliations.get(key, Affiliation()).occurrences:
-                names = [scope.names[occ] for occ in scope.affiliations[key].occurrences if occ in scope.names]
-                if names:
-                    tooltip = tooltip + '\n' + translate('Components: {names}').format(names=', '.join(names))
-            item.setToolTip(tooltip)
+            if item.data(TIMELINE_BASE_TOOLTIP_ROLE) is None:
+                item.setData(TIMELINE_BASE_TOOLTIP_ROLE, item.toolTip())
+            names = [scope.names[occ] for occ in scope.affiliations.get(key, Affiliation()).occurrences
+                     if occ in scope.names]
+            item.setData(COMPONENT_NAMES_ROLE, ', '.join(names) or None)
+            item.setToolTip(timeline_tooltip(item, translate))
             if key in blocked_by_filter:
                 item.setSelected(False)
 
@@ -66,6 +66,7 @@ def apply_timeline_view(widget, features, groups, scope, *, active=None, filter_
             first_row, header, _first_id, _group = visible[0]
             collapsed = group['collapsed']
             header.setData(GROUP_ROLE, 'collapsed' if collapsed else 'expanded')
+            header.setData(GROUP_NAME_ROLE, group['name'])
             statuses = [suppressed[key] for _, _, key, _ in visible if key in suppressed]
             status = 'suppressed' if statuses and all(statuses) else 'mixed' if any(statuses) else 'active'
             header.setData(GROUP_STATUS_ROLE, status)
@@ -80,19 +81,20 @@ def apply_timeline_view(widget, features, groups, scope, *, active=None, filter_
                 alert = ('error' if any(item.data(ERROR_ROLE) for _, item, _, _ in visible)
                          else 'warning' if any(item.data(WARNING_ROLE) for _, item, _, _ in visible) else None)
                 header.setData(GROUP_ALERT_ROLE, alert)
+                # The collapsed icon acts on the group. A double-click hint
+                # for just its first feature would describe the wrong action.
                 if alert:
-                    header.setToolTip(header.toolTip() + '\n' + translate('This group contains steps that need attention.'))
+                    role = ERROR_ROLE if alert == 'error' else WARNING_ROLE
+                    issue = next(item for _, item, _, _ in visible if item.data(role))
+                    header.setData(GROUP_DIAGNOSTIC_ROLE, issue.data(TIMELINE_BASE_TOOLTIP_ROLE))
                 if swatches:
                     colors = list(dict.fromkeys(color for _, _, key, _ in visible for color in scope.swatches(key)))
                     header.setData(COMPONENT_SWATCH_ROLE, colors)
-                    participants = {occ for _, _, key, _ in visible
-                                    for occ in scope.affiliations.get(key, Affiliation()).occurrences}
-                    if participants:
-                        components = ', '.join(sorted(scope.names[occ] for occ in participants if occ in scope.names))
-                        tip = header.data(TIMELINE_BASE_TOOLTIP_ROLE) or ''
-                        if alert:
-                            tip += '\n' + translate('This group contains steps that need attention.')
-                        header.setToolTip(tip + '\n' + translate('Components: {names}').format(names=components))
+                participants = {occ for _, _, key, _ in visible
+                                for occ in scope.affiliations.get(key, Affiliation()).occurrences if occ in scope.names}
+                components = ', '.join(sorted(scope.names[occ] for occ in participants))
+                header.setData(COMPONENT_NAMES_ROLE, components or None)
+                header.setToolTip(timeline_tooltip(header, translate))
         if current >= 0 and widget.currentRow() != current:
             widget.setCurrentRow(current, QtCore.QItemSelectionModel.NoUpdate)
     widget.viewport().update()

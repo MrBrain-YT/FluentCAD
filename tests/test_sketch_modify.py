@@ -129,7 +129,11 @@ class SketchModifyTest(unittest.TestCase):
         self.assertIs(manager.parametric_graph, graph)
         self.assertEqual(len(manager.history_edit_graph.results[feature.id].tools), 2)
         manager.render_history_sketch.assert_called_once()
-        self.assertTrue(manager.stop_sketch_modifier())
+        self.assertTrue(manager.undo_solid())
+        self.assertIsNone(manager.sketch_modifier)
+        self.assertEqual(manager.history_edit_graph.to_data(), graph.to_data())
+        self.assertTrue(manager.redo_solid())
+        self.assertEqual(len(manager.history_edit_graph.results[feature.id].tools), 2)
 
     def test_trim_cannot_commit_a_broken_dependent_extrusion(self):
         graph, feature = self.sketch({

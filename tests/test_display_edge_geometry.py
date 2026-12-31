@@ -9,10 +9,43 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
-from UI.model.display_edges import DISPLAY_EDGE_ID, build_display_curves, display_edge_mesh
+from UI.model.display_edges import DISPLAY_EDGE_ID, build_display_curves, display_edge_mesh, posed_display_curves
 
 
 class DisplayEdgeGeometryTest(unittest.TestCase):
+    def test_rigid_pose_preserves_seams_ownership_and_edge_ids(self):
+        from build123d import Rot
+        from UI.model.transforms import place_bodies
+
+        before = Compound([Box(6, 9, 8), Pos(10, 0, 0) * Cylinder(2, 6)])
+        after = place_bodies(before, (1,), Pos(20, 1, 0) * Rot(32, -20, 5))
+        curves = build_display_curves(before, linear_deflection=.02)
+        reused = posed_display_curves(before, after, curves)
+        self.assertIsNotNone(reused)
+        for a, b in zip(reused, build_display_curves(after, linear_deflection=.02), strict=True):
+            self.assertEqual((a.bodies, a.edge_id, a.seam), (b.bodies, b.edge_id, b.seam))
+            np.testing.assert_allclose(a.points, b.points, atol=1.e-8)
+        replaced = Compound([Box(6, 9, 8), Pos(10, 0, 0) * Cylinder(3, 6)])
+        self.assertIsNone(posed_display_curves(before, replaced, curves))
+
+    def test_sketch_mesh_follows_small_ellipse_and_reversed_spline(self):
+        from build123d import Edge
+        from UI.model.ActionManager import ActionManager
+
+        oval = Edge.make_ellipse(1.13, .23)
+        points = ActionManager.sketch_edge_mesh(oval).points
+        np.testing.assert_allclose(points[0], points[-1], atol=1e-9)
+        # Chords must also follow the ellipse near its tight ends. Check
+        # their midpoints in unit-circle coordinates, not only the vertices.
+        midpoints = (points[:-1, :2] + points[1:, :2]) * .5
+        radius = np.linalg.norm(midpoints / [1.13, .23], axis=1)
+        self.assertGreater(radius.min(), .999)
+        spline = Edge.make_spline([(0, 0), (2, 1), (4, -3), (5, 5)]).reversed()
+        mesh = ActionManager.sketch_edge_mesh(spline)
+        np.testing.assert_allclose(mesh.points[[0, -1]], [(5, 5, 0), (0, 0, 0)], atol=1e-9)
+        line = Edge.make_line((300, 0), (0, 0))
+        self.assertEqual(ActionManager.sketch_edge_mesh(line).n_points, 2)
+
     def test_box_has_only_twelve_boundary_lines_and_preserved_ids(self):
         shape = Box(5, 6, 8)
         curves = build_display_curves(shape)

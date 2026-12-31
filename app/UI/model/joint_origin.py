@@ -1,17 +1,18 @@
 """Exact vertex attachment and reusable root-aligned joint coordinate frame."""
 
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import math
 from types import SimpleNamespace
 
 import build123d as cad
+from OCP.gp import gp_Dir, gp_Pnt
 
 from UI.model.component_placement import COMPONENT_PLACEMENT_KINDS
 from UI.model.component_graph import ASSEMBLY_JOINT_KINDS, DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, REMOVE_KINDS, component_occurrence_projection
 from UI.model.geometry_references import make_reference, resolve_reference
 from UI.model.joint_between_faces import between_face_frame
-from UI.model.joint_center_basis import local_x_seed, validate_body_x
+from UI.model.joint_center_basis import center_x_direction, local_x_seed, validate_body_x
 from UI.model.joint_circle_center import circle_center_frame, circle_orientation_seed
 from UI.model.joint_edge_intersection import edge_intersection_frame
 from UI.model.joint_direction import direction_seed, projected_direction, valid_direction_spec
@@ -55,6 +56,8 @@ class JointOrigin:
     center_normal: tuple[float, float, float] | None = None
     direction: dict | None = None
     body_x: tuple[float, float, float] | None = None
+    # Exact, unadjusted anchor from this graph evaluation. Not serialized.
+    anchor: cad.Plane | None = field(default=None, compare=False, repr=False)
 
 
 def validate_local_offset(value):
@@ -424,13 +427,48 @@ def build_joint_origin(feature, prefix, results, body_names):
     if JOINT_DIRECTION in feature.parameters:
         spec = valid_direction_spec(feature.parameters[JOINT_DIRECTION], feature.input_id)
         origin = replace(origin, direction=deepcopy(spec))
-    return replace(origin, frame=_apply_saved_frame(origin, origin.frame, origin.source_id, prefix, results, body_names))
+    return replace(origin, anchor=origin.frame,
+                   frame=_apply_saved_frame(origin, origin.frame, origin.source_id, prefix, results, body_names))
+
+
+def _located_anchor(origin, target, prefix, results, body_names):
+    """Reuse a solved point only on the same oriented OCC body, under a rigid placement."""
+    ref = origin.reference
+    if (origin.anchor is None or origin.opposite is not None
+            or ref.get('version') != 3 or ref.get('body_frame') is not True):
+        return None
+    name = ref['body_id']
+    names = body_names.get(target, ())
+    if names.count(name) != 1 or owner_occurrence(prefix, results, name) != origin.occurrence:
+        return None
+    if target == origin.source_id:
+        return origin.anchor
+    before = body_names.get(origin.source_id, ())
+    if before.count(name) != 1:
+        return None
+    a = results[origin.source_id].entities('Solid')[before.index(name)]
+    b = results[target].entities('Solid')[names.index(name)]
+    if not a.IsPartner(b) or a.Orientation() != b.Orientation():
+        return None
+    if a.IsSame(b):
+        return origin.anchor
+    trsf = b.Location().Divided(a.Location()).Transformation()
+    point = gp_Pnt(*origin.anchor.origin).Transformed(trsf).Coord()
+    if origin.center_normal is None:
+        # A vertex attachment retains the world axes even when the body turns.
+        return cad.Plane(point, x_dir=(1, 0, 0), z_dir=(0, 0, 1))
+    normal = cad.Vector(gp_Dir(*origin.anchor.z_dir).Transformed(trsf))
+    x = center_x_direction(cad.Solid(b), normal, origin.root_axis, origin.body_x)
+    return cad.Plane(point, x_dir=x, z_dir=normal)
 
 
 def resolve_origin_frame(origin, target_id, prefix, results, body_names):
     """Reusable exact model frame on an audited descendant, or a clear blocker."""
     if not isinstance(origin, JointOrigin) or not _active_ancestry(prefix, origin.source_id, target_id):
         raise ValueError('Joint Origin is not attached to this solid aggregate.')
+    carried = _located_anchor(origin, target_id, prefix, results, body_names)
+    if carried is not None:
+        return _apply_saved_frame(origin, carried, target_id, prefix, results, body_names)
     if origin.opposite is not None:
         frame = _pair_frame((origin.reference, origin.opposite), (origin.occurrence, origin.opposite_occurrence),
                             origin.reference['kind'], origin.root_axis, target_id, prefix, results, body_names)
@@ -443,7 +481,7 @@ def resolve_origin_frame(origin, target_id, prefix, results, body_names):
     return _apply_saved_frame(origin, frame, target_id, prefix, results, body_names)
 
 
-def live_joint_frame(graph, feature_id):
+def live_joint_frame(graph, feature_id, *, features=None):
     if graph is None:
         return None
     origin = graph.results.get(feature_id)
@@ -451,7 +489,8 @@ def live_joint_frame(graph, feature_id):
         return None
     try:
         target = graph.latest_solid_id
-        features = graph.features
+        if features is None:
+            features = graph.features
         if target == origin.source_id:
             # The frame was already computed against this exact graph result.
             # Recheck later ownership changes but avoid repeating OCC overlap

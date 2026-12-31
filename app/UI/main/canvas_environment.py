@@ -11,6 +11,23 @@ def _rgb(value):
     return color.redF(), color.greenF(), color.blueF()
 
 
+def modeling_lights(renderer):
+    """Keep side faces and bores distinct from the top under parallel projection."""
+    renderer.RemoveAllLights()
+    kit = vtk.vtkLightKit()
+    kit.SetKeyLightAngle(64., -38.)
+    kit.SetKeyLightWarmth(.52)
+    kit.SetKeyToFillRatio(4.)
+    kit.SetKeyToHeadRatio(5.)
+    kit.SetKeyToBackRatio(4.)
+    kit.MaintainLuminanceOn()
+    kit.AddLightsToRenderer(renderer)
+    renderer.LightFollowCameraOn()
+    # EnvironmentControls parks these same lights when a document uses a
+    # named preset. Theme changes can safely update the parked lights too.
+    return kit
+
+
 def environment_icon(bottom, top):
     image = QtGui.QPixmap(32, 32)
     image.setDevicePixelRatio(2.)

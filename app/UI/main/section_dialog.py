@@ -14,6 +14,7 @@ class SectionDialog(QtWidgets.QDialog):
     """Edit a temporary cut; only OK publishes its view state."""
 
     preview_changed = QtCore.Signal(object, object)
+    instruction_changed = QtCore.Signal(str)
     kind = 'section_analysis'
     scene_read_only = True
     result_shape = None
@@ -155,6 +156,11 @@ class SectionDialog(QtWidgets.QDialog):
         else:
             self.begin_pick()
 
+    def set_instruction(self, text):
+        instruction = self.text(text)
+        self.message.setText(instruction)
+        self.instruction_changed.emit(instruction)
+
     @staticmethod
     def angle_field(value):
         field = ExpressionSpinBox()
@@ -187,7 +193,7 @@ class SectionDialog(QtWidgets.QDialog):
         plane = self.resolve_support(support)
         if plane is None:
             self.refresh_named_planes()
-            self.message.setText(self.text('The named construction plane is no longer available.'))
+            self.set_instruction('The named construction plane is no longer available.')
             return False
         self.set_plane(plane, self.named_plane.itemText(index), support)
         return True
@@ -240,7 +246,7 @@ class SectionDialog(QtWidgets.QDialog):
         self.selecting_plane = True
         self.refresh_named_planes()
         self.sync_fields()
-        self.message.setText(self.text('Select a planar face or a construction plane.'))
+        self.set_instruction('Select a planar face or a construction plane.')
         self.preview_changed.emit(None, None)
         if self.measurement is not None:
             self.measurement.invalidate()
@@ -254,12 +260,12 @@ class SectionDialog(QtWidgets.QDialog):
             self.last_plane = plane
         self.sync_fields()
         if plane is None:
-            self.message.setText(self.text('Section support is missing. Relink it or use its saved plane.'))
+            self.set_instruction('Section support is missing. Relink it or use its saved plane.')
             self.preview_changed.emit(None, None)
             if self.measurement is not None:
                 self.measurement.invalidate()
         else:
-            self.message.setText(self.text('Adjust the cut or press OK to keep this analysis.'))
+            self.set_instruction('Adjust the cut or press OK to keep this analysis.')
             self.flush_preview()
 
     def freeze_support(self):
@@ -273,7 +279,7 @@ class SectionDialog(QtWidgets.QDialog):
             return False
         target = self.source_at_pointer()
         if target is None:
-            self.message.setText(self.text('Select a planar face or a construction plane.'))
+            self.set_instruction('Select a planar face or a construction plane.')
             return False
         self.set_plane(*target)
         return True
@@ -286,7 +292,7 @@ class SectionDialog(QtWidgets.QDialog):
 
     def open_stations(self):
         if self.station_source is None or self.station_source() is None:
-            self.message.setText(self.text('Choose a section plane and show at least one solid body.'))
+            self.set_instruction('Choose a section plane and show at least one solid body.')
             return False
 
         def apply_offset(value):
@@ -337,7 +343,7 @@ class SectionDialog(QtWidgets.QDialog):
                     # Do not publish a plane the user did not review.
                     self.set_plane(updated, self.label, self.support)
                     if updated is not None:
-                        self.message.setText(self.text('Section support changed. Review the cut before saving.'))
+                        self.set_instruction('Section support changed. Review the cut before saving.')
                     return
             self.accepted_cut = self.plane, self.parameters()
             self.accepted_support = self.support

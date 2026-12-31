@@ -126,8 +126,11 @@ class ExtrudeDialog(QtWidgets.QDialog):
         layout.setContentsMargins(8, 7, 8, 7)
         layout.setSpacing(5)
         form = compact_form()
-        self.distance = self.number(10., -1000000., 1000000.)
-        self.second_distance = self.number(10., 0., 1000000.)
+        self.distance = self.number(0., -1000000., 1000000.)
+        self.second_distance = self.number(0., 0., 1000000.)
+        for field in (self.distance, self.second_distance):
+            field.compact_length = True
+            field.set_length_unit('mm')
         self.offset = self.number(0., -1000000., 1000000.)
         self.target_offset = self.number(0., -1000000., 1000000.)
         self.second_target_offset = self.number(0., -1000000., 1000000.)
@@ -197,6 +200,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.pick_second = QtWidgets.QPushButton('Select in scene')
         self.second_plane = QtWidgets.QComboBox()
         self.reverse = QtWidgets.QCheckBox('Flip direction')
+        self.profile_labels = {}
         self.profile_input = SelectionInput('profiles', self.focus_profile_selection, self.clear_profile_fields)
         self._revealed_sketch = False
         self.profile_count = self.profile_input.button
@@ -520,6 +524,10 @@ class ExtrudeDialog(QtWidgets.QDialog):
         body = self.preview_body()
         if body is not None:
             body.SetVisibility(getattr(self, '_body_original_visibility', True))
+        if self._waiting_for_distance():
+            self._clear_distance_guide()
+            self.message.clear()
+            return
         if not self._result_preview_enabled():
             self._clear_distance_guide()
             self.message.setText('Release to update the exact result.')
@@ -664,7 +672,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self._update_profile_count()
         self._sync_geometry_pickers()
         self._restore_face_stock()
-        self._update_common_preview(discard_stale=True)
+        self._update_common_preview(discard_stale=True, waiting=self._waiting_for_distance())
         if (self._result_preview_enabled() and self._face_profile_mode()
                 and not self.picking_geometry and not self.show_changes.isChecked()):
             if (body := self.preview_body()) is not None and self.result_shape is not None:
@@ -675,6 +683,13 @@ class ExtrudeDialog(QtWidgets.QDialog):
                 body.SetVisibility(getattr(self, '_body_original_visibility', True))
         self._sync_profile_handle()
         self._finish_preview()
+
+    def _waiting_for_distance(self):
+        # Zero is the resting position of a new handle, not a solid to build.
+        return bool(self.indices or self.thin.isChecked() and self.curves) and (
+            self.extent.currentData() == 'distance' and self.distance.value() == 0
+            or self.direction.currentData() == 'two'
+            and self.second_extent.currentData() == 'distance' and self.second_distance.value() == 0)
 
     def _direction_changed(self):
         if self.picking_second and self.direction.currentData() != 'two':
@@ -854,10 +869,12 @@ class ExtrudeDialog(QtWidgets.QDialog):
 
     def _update_profile_count(self):
         if self.curves and self._chain_plan is not None:
-            label = f'{len(self._chain_plan.references)} curves from {len(self.curves)} seeds'
+            template = '{count} curves from {seeds} seeds'
+            count = len(self._chain_plan.references)
         else:
-            label = (f'{len(self.curves)} curves selected' if self.curves else
-                     f'{len(self.indices)} selected' if self.indices else 'Select')
+            template = '{count} curves selected' if self.curves else '{count} selected' if self.indices else 'Select'
+            count = len(self.curves or self.indices)
+        label = self.profile_labels.get(template, template).format(count=count, seeds=len(self.curves))
         self.profile_input.set_selection(label, bool(self.curves or self.indices), picking=not self.picking_geometry)
 
     def toggle_thin_curve(self, ref):
@@ -1121,18 +1138,22 @@ class ExtrudeDialog(QtWidgets.QDialog):
     def preview_mesh(self, shape):
         return b123d_to_pro_mesh(shape, 0.01, 0.1)
 
-    def _update_common_preview(self, *, live_geometry=False, discard_stale=False):
+    def _update_common_preview(self, *, live_geometry=False, discard_stale=False, waiting=False):
         self.result_shape = None
         body = self.preview_body()
         if body is not None and not hasattr(self, '_body_original_visibility'):
             self._body_original_visibility = bool(body.GetVisibility())
-        if getattr(self, 'picking_geometry', False) and not live_geometry:
+        picking = getattr(self, 'picking_geometry', False) and not live_geometry
+        if picking or waiting:
             if hasattr(self, 'show_changes'):
                 self._clear_material_preview()
             self.manager.plotter.remove_actor('extrude_preview', render=False)
             if body is not None:
-                body.SetVisibility(True)
-            self.message.setText(self.pick_instruction())
+                body.SetVisibility(True if picking else self._body_original_visibility)
+            self.message.setText(self.pick_instruction() if picking else '')
+            if waiting:
+                self._reviewed_scope_ids = None
+                self.cut_scope_note.clear()
             self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(False)
             return
         try:

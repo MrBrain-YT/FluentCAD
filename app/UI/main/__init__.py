@@ -1,11 +1,9 @@
 import sys
-from pathlib import Path
-
-from PySide6 import QtWidgets, QtGui, QtCore
+from PySide6 import QtWidgets, QtCore
 
 from UI.graphics_driver import configure_startup_driver
-from .app_icon import application_icon
-
+from .app_icon import MainWindow, application_icon
+from .startup_screen import show_splash_screen
 
 
 def open_window():
@@ -17,44 +15,25 @@ def open_window():
         set_app_id.argtypes = (c_wchar_p,)
         set_app_id.restype = c_long
         set_app_id('MrBrainYT.FluentCAD')
-    driver = configure_startup_driver(QtCore.QSettings('FluentCAD', 'FluentCAD'), sys.argv)
+    settings = QtCore.QSettings('FluentCAD', 'FluentCAD')
+    driver = configure_startup_driver(settings, sys.argv)
     app = QtWidgets.QApplication(sys.argv)
-    icon = application_icon()
-    app.setWindowIcon(icon)
+    app.setApplicationName('FluentCAD')
+    app.setWindowIcon(application_icon())
     app.setStyle('Fusion')
-    splash = show_splash_screen()
-    window = QtWidgets.QMainWindow()
-    window.setWindowTitle("Fluent CAD")
-    window.fluentcad_graphics_driver = driver
-    window.setWindowIcon(icon)
-    # Create central widget
-    central_widget = QtWidgets.QWidget()
-    # load app libs
-    from UI.main.content import LayoutManager
-    central_widget = LayoutManager(window, central_widget).central_widget
-    window.setCentralWidget(central_widget)
-    window.showMaximized()
-    close_splash_screen(splash)
+    splash = show_splash_screen(settings.value('preferences/language', 'English', type=str))
+    try:
+        import build123d  # Load the kernel before importing the workspace.
+        splash.stage(1)
+        from UI.main.content import LayoutManager
+        splash.stage(2)
+        window = MainWindow()
+        window.setWindowTitle('FluentCAD')
+        window.fluentcad_graphics_driver = driver
+        window.setCentralWidget(LayoutManager(window, QtWidgets.QWidget()).central_widget)
+        splash.stage(3)
+        window.showMaximized()
+        splash.finish(window)
+    finally:
+        splash.close()
     sys.exit(app.exec())
-    
-def show_splash_screen():
-    splash_pix = QtGui.QPixmap(str(Path(__file__).resolve().parent.parent / 'images' / 'splash.png'))
-    screen = QtWidgets.QApplication.primaryScreen()
-    screen_geometry = screen.geometry()
-    target_width = screen_geometry.width() // 3
-    scaled_pix = splash_pix.scaledToWidth(
-        target_width, 
-        QtCore.Qt.TransformationMode.SmoothTransformation
-    )
-    
-    splash = QtWidgets.QSplashScreen(scaled_pix)
-    # find center in sceen
-    splash_x = screen_geometry.center().x() - scaled_pix.width() // 2
-    splash_y = screen_geometry.center().y() - scaled_pix.height() // 2
-    splash.move(splash_x, splash_y)
-    
-    splash.show()
-    return splash
-
-def close_splash_screen(splash):
-    splash.close()

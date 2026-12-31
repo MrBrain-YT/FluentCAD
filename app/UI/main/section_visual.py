@@ -14,6 +14,7 @@ class SectionBody:
     identity: int
     surface: object
     color: object = None
+    solid: object = None
 
 
 @dataclass
@@ -131,7 +132,7 @@ class SectionVisual:
         return changed
 
     def _set_cap_props(self, primary, cut, parameters, body, props):
-        props.pipeline.update_source(body.surface)
+        props.pipeline.update_source(body.surface, body.solid)
         cap = props.pipeline.cap(cut)
         color = parameters.color if parameters.color_mode == 'custom' else body.color
         if color is None:
@@ -164,6 +165,10 @@ class SectionVisual:
                 self.plotter.remove_actor(actor, render=False)
             return actor is not None, None
         rgb = pv.Color(color).float_rgb
+        if actor is not None and not self.plotter.renderer.HasViewProp(actor):
+            # Rebuilding a display style can remove a transient actor even
+            # when the section plane and cached geometry have not changed.
+            actor = None
         if actor is None:
             actor = self.plotter.add_mesh(current, name=name, color=rgb, lighting=False,
                                           pickable=False, reset_camera=False, render=False,
@@ -171,8 +176,9 @@ class SectionVisual:
             actor.UseBoundsOff()
             mapper = actor.GetMapper()
             mapper.SetResolveCoincidentTopologyToPolygonOffset()
+            mapper.ScalarVisibilityOff()
             if line:
-                mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-1., -2.)
+                mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-2., -8.)
             return True, actor
         changed = previous is not current
         if changed:

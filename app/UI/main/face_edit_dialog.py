@@ -1,11 +1,15 @@
 """Transactional Replace Face and Delete Face (Heal) on reviewed solid faces."""
 from dataclasses import replace
+from numbers import Integral
 
 import build123d as cad
 from PySide6 import QtCore, QtWidgets
+from shiboken6 import isValid
 
 from UI.main.expression_spinbox import ExpressionSpinBox
 from UI.main.fillet_sets import EdgeSetList
+from UI.main.heal_preview import HealPreview
+from UI.main.heal_process import HealStopped
 from UI.main.operation_fields import SelectionInput, compact_form
 from UI.main.timeline_preview import TimelinePreview
 from UI.model.ModelConverter import b123d_to_pro_mesh
@@ -106,7 +110,14 @@ class FaceEditDialog(QtWidgets.QDialog):
                                                             HEAL_ADVANCED_PARTITIONS,MOVE_AXIAL_CAPS,MOVE_PRISMATIC_ENDS,MOVE_ROUND_ENDS)))
         else:
             self.seeds = set(manager.selected_face_ids or ({manager.selected_face_id} if manager.selected_face_id >= 0 else ()))
-            self.seeds = {i for i in self.seeds if 0 <= i < len(self.topology.faces)}
+            if self.healing:
+                if all(isinstance(i, Integral) and not isinstance(i, bool) and 0 <= i < len(self.topology.faces)
+                       for i in self.seeds):
+                    self.seeds = {int(i) for i in self.seeds}
+                else:
+                    self.seeds.clear()
+            else:
+                self.seeds = {i for i in self.seeds if 0 <= i < len(self.topology.faces)}
         if self.moving and not self.face_sets:
             self.face_sets = [{'seeds':self.seeds, 'tangent':False,
                                'motion':{key: saved[key] for key in (*MOTION_VECTORS, CAP_NORMAL_DISTANCE)
@@ -118,9 +129,21 @@ class FaceEditDialog(QtWidgets.QDialog):
         self.replacement_face = None
         self.history_widget = None
         self.input_actor = manager.plotter.actors.get('main_part')
+        self._computing_heal = False
+        if self.healing:
+            self._heal_preview = HealPreview(manager, parent, tr, self.feature, self.source_id,
+                                             tuple(sorted(self.seeds)) if editing else None, self.hidden)
+            manager.clear_scene_hover(render=False)
+            self._cell_highlight = manager.plotter.actors.get('face_highlight')
+            self._hidden_selection = [actor for actor in (*manager.shared_selection_geometry().values(),
+                                                          self._cell_highlight)
+                                      if actor is not None and actor.GetVisibility()]
+            for actor in self._hidden_selection:
+                actor.SetVisibility(False)
         if editing:
             self.history_widget = TimelinePreview(manager)
-            self.history_widget.show_solid(self.source_id, pickable=True)
+            mesh_filter = self._visible_heal_input if self.healing and self.hidden else None
+            self.history_widget.show_solid(self.source_id, pickable=True, mesh_filter=mesh_filter)
             self.input_actor = self.history_widget.actor
         self.input_opacity = self.input_actor.GetProperty().GetOpacity() if self.input_actor else 1.
         self.input_visibility = self.input_actor.GetVisibility() if self.input_actor else True
@@ -399,14 +422,20 @@ class FaceEditDialog(QtWidgets.QDialog):
         self.cap_distance.valueChanged.connect(self.refresh)
         self.cap_distance.editingFinished.connect(self.refresh)
         self.replacement.currentIndexChanged.connect(self.replacement_changed)
-        self.result_preview.toggled.connect(self.refresh)
+        self.result_preview.toggled.connect(self._toggle_result_preview)
+        self.refresh()
+
+    def _toggle_result_preview(self, checked):
+        # Hiding a failed or cancelled preview must not start another job.
+        if self.healing and not checked and self.candidate is None:
+            return
         self.refresh()
 
     def _reopen_target_set(self, refs, *, pinned=False):
         try:
             return set(resolve_face_targets(refs, self.source, self.source_id, self.names, pinned=pinned))
         except ValueError:
-            if not pinned:
+            if not pinned and not self.healing:
                 raise
             # The complete saved group must be re-picked: retaining only its
             # surviving subset could confirm a smaller edit than intended.
@@ -603,6 +632,8 @@ class FaceEditDialog(QtWidgets.QDialog):
         return {'kind': 'face', 'reference': self._target_references([index], pinned=True)[0]}
 
     def parameters(self):
+        if self.healing:
+            return self._heal_preview.parameters(self.indices(), self._heal_options())
         if self.replacing:
             self._save_active_set()
             if self.tapered_cap_replace.isChecked():
@@ -696,18 +727,14 @@ class FaceEditDialog(QtWidgets.QDialog):
             elif self.move_blind.isChecked():
                 result[MOVE_CURVED_BLIND_GROUPS if self.move_curved_blind.isChecked() else MOVE_BLIND_POCKET_GROUPS]=True
             return result
-        close_openings = self.healing and self.heal_openings.isChecked()
-        close_blind = self.healing and self.heal_blind.isChecked()
         move_openings = self.moving and self.move_openings.isChecked()
         move_blind=self.moving and self.move_blind.isChecked()
         walls = self.moving and self.prismatic_sides.isChecked()
         tapered_stock = self.moving and self.tapered_stock_move.isChecked()
         axial_caps = self.moving and self.axial_caps.isChecked()
         prismatic_ends = self.moving and self.prismatic_ends.isChecked()
-        advanced_seams = self.healing and self.heal_partitions.isChecked() and self.heal_advanced_seams.isChecked()
         params = {'target_faces':self._target_references(self.indices(),
-                   pinned=close_openings or move_openings or move_blind or close_blind or walls or advanced_seams
-                   or tapered_stock or axial_caps or prismatic_ends)}
+                   pinned=move_openings or move_blind or walls or tapered_stock or axial_caps or prismatic_ends)}
         if walls:
             params[PRISMATIC_SIDE_WALLS] = True
         if tapered_stock:
@@ -724,25 +751,33 @@ class FaceEditDialog(QtWidgets.QDialog):
                 params[NATIVE_THROUGH_CURVED_MOVE] = True
         if move_blind:
             params[MOVE_CURVED_BLIND_POCKETS if self.move_curved_blind.isChecked() else MOVE_BLIND_POCKETS]=True
-        if close_openings:
+        if self.moving:
+            params.update(self._selected_motion(self._motion_parameters()))
+        return params
+
+    def _heal_options(self):
+        params = {}
+        if self.heal_openings.isChecked():
             params[HEAL_THROUGH_OPENINGS] = True
             if self.heal_native_through.isChecked():
                 params[HEAL_NATIVE_THROUGH] = True
                 if self.heal_curved_through.isChecked():
                     params[HEAL_CURVED_THROUGH] = True
-        elif close_blind:
+        elif self.heal_blind.isChecked():
             params[HEAL_BLIND_POCKETS] = True
             if self.heal_curved.isChecked():
                 params[HEAL_CURVED_MOUTHS] = True
             if self.heal_partitioned.isChecked():
                 params[HEAL_PARTITIONED_MOUTHS]=True
-        elif self.healing and self.heal_partitions.isChecked():
+        elif self.heal_partitions.isChecked():
             params[HEAL_PARTITIONS] = True
-            if advanced_seams:
+            if self.heal_advanced_seams.isChecked():
                 params[HEAL_ADVANCED_PARTITIONS] = True
-        if self.moving:
-            params.update(self._selected_motion(self._motion_parameters()))
         return params
+
+    def _visible_heal_input(self, mesh):
+        visible = (i for i, owner in self.topology._owners.items() if self.names[owner] not in self.hidden)
+        return self.manager._face_cache.extract(mesh, visible)
 
     def _exclusive_move_mode(self,other,checked):
         if checked:
@@ -752,6 +787,8 @@ class FaceEditDialog(QtWidgets.QDialog):
         self.refresh()
 
     def scene_click(self):
+        if self._closed or self._computing_heal:
+            return
         role = self.role
         if role is None and self.manager.control_modifier_active():
             role = 'targets'
@@ -764,10 +801,16 @@ class FaceEditDialog(QtWidgets.QDialog):
         if restored_for_pick:
             actor.SetVisibility(True)
         try:
+            if restored_for_pick and self.healing:
+                # Removed bosses can lie in front of the healed solid's
+                # clipping range. Let the picker reach the original surface.
+                self.manager.refresh_camera_clipping()
             index, _ = self.manager._get_face_under_mouse(actor)
         finally:
             if restored_for_pick:
                 actor.SetVisibility(False)
+                if self.healing:
+                    self.manager.refresh_camera_clipping()
         if not 0 <= index < len(self.topology.faces):
             return
         face = self.topology.faces[index]
@@ -802,6 +845,35 @@ class FaceEditDialog(QtWidgets.QDialog):
         if self.input_actor is not None:
             self.input_actor.SetVisibility(self.input_visibility)
             self.input_actor.GetProperty().SetOpacity(self.input_opacity)
+
+    def _review_heal(self, indices):
+        if not self.current():
+            raise ValueError('The model changed. Review Delete again.')
+        options = self._heal_options()
+        self._computing_heal = True
+        try:
+            candidate = self._heal_preview.evaluate(indices, options)
+        finally:
+            self._computing_heal = False
+
+        # A native job keeps Qt alive. The dialog, the document or the
+        # selection can change while its nested event loop is running.
+        if self._closed or not isValid(self):
+            return None
+        if not self.current():
+            raise ValueError('The model changed. Review Delete again.')
+        if indices != self.indices() or options != self._heal_options():
+            QtCore.QTimer.singleShot(0, self.refresh)
+            return None
+        if self.result_preview.isChecked():
+            self.preview_actor = self.manager.plotter.add_mesh(
+                self._heal_preview.visible_mesh(), name='face_edit_preview', color='#54b6ca',
+                smooth_shading=True, pickable=False, reset_camera=False, render=False)
+            if self.input_actor is not None:
+                self.input_actor.SetVisibility(False)
+            for actor in self.highlight_actors:
+                actor.SetVisibility(False)
+        return candidate
 
     def cap_handle_target(self):
         if (not self.moving or self._closed or self.role is not None or self.review_required
@@ -878,7 +950,7 @@ class FaceEditDialog(QtWidgets.QDialog):
         return labels
 
     def refresh(self):
-        if self._closed:
+        if self._closed or self._computing_heal:
             return
         tr = self.translate
         self._clear_preview()
@@ -920,6 +992,8 @@ class FaceEditDialog(QtWidgets.QDialog):
         self.form.setRowVisible(self.move_curved_blind,self.moving and not walls and self.move_blind.isChecked())
         self.form.setRowVisible(self.prismatic_sides,(self.replacing or self.moving) and not self.stepped_round.isChecked())
         self.form.setRowVisible(self.prismatic, self.replacing and not (coordinated or walls or self.stepped_round.isChecked()))
+        if self.healing and self.seeds:
+            self.review_required = False
         if self.review_required:
             self.hint.setText(tr('A saved face reference is missing. Reselect the empty sets before confirming.'))
         else:
@@ -964,22 +1038,27 @@ class FaceEditDialog(QtWidgets.QDialog):
                 if index not in indices:
                     mesh = self.manager._face_mesh([index], self.input_actor)
                     self.highlight_actors.append(self.manager._highlight_geometry(mesh, '#f2a856', opacity=.5))
-            feature = replace(self.feature, parameters=self.parameters(), input_id=self.source_id)
-            candidate = (self.graph.replacing(feature) if self.editing is not None else
-                         self.graph.inserting(len(self.graph.features), [feature]))
-            if feature.id not in candidate.results:
-                raise ValueError(candidate.blocked.get(feature.id, 'Face edit did not produce a valid solid.'))
-            if coordinated or close_openings or move_openings or grouped_move or walls or axial_caps or prismatic_ends or DUAL_CAP_REPLACEMENT in feature.parameters:
-                newly_blocked = candidate.blocked.keys() - self.graph.blocked.keys()
-                if newly_blocked:
-                    raise ValueError('This face edit would block a downstream operation.')
-            result = candidate.results[feature.id]
-            if self.result_preview.isChecked():
+            if self.healing:
+                candidate = self._review_heal(indices)
+                if candidate is None:
+                    return
+            else:
+                feature = replace(self.feature, parameters=self.parameters(), input_id=self.source_id)
+                candidate = (self.graph.replacing(feature) if self.editing is not None else
+                             self.graph.inserting(len(self.graph.features), [feature]))
+                if feature.id not in candidate.results:
+                    raise ValueError(candidate.blocked.get(feature.id, 'Face edit did not produce a valid solid.'))
+                if coordinated or move_openings or grouped_move or walls or axial_caps or prismatic_ends or DUAL_CAP_REPLACEMENT in feature.parameters:
+                    newly_blocked = candidate.blocked.keys() - self.graph.blocked.keys()
+                    if newly_blocked:
+                        raise ValueError('This face edit would block a downstream operation.')
+            result = candidate.results[self.feature.id]
+            if not self.healing and self.result_preview.isChecked():
                 visible = [body for body, name in zip(result.solids(), candidate.body_names[feature.id], strict=True)
                            if name not in self.hidden]
                 if not visible:
                     raise ValueError('No edited body is visible.')
-                preview_only = (coordinated or close_openings or move_openings or grouped_move or walls or axial_caps or prismatic_ends) and self.role is None
+                preview_only = (coordinated or move_openings or grouped_move or walls or axial_caps or prismatic_ends) and self.role is None
                 if self.input_actor is not None:
                     if preview_only:
                         self.input_actor.SetVisibility(False)
@@ -991,7 +1070,15 @@ class FaceEditDialog(QtWidgets.QDialog):
             self.candidate, self.result_shape = candidate, result
             self.message.clear()
             self.ok.setEnabled(True)
-        except (ValueError, RuntimeError) as exc:
+        except HealStopped as exc:
+            # Only the Qt slot handles cancellation, after the graph has
+            # unwound. Never try another solver or accept an earlier preview.
+            if self._closed or not isValid(self):
+                return
+            self.message.setText(tr(str(exc)))
+        except (ValueError, RuntimeError, OSError) as exc:
+            if self._closed or not isValid(self):
+                return
             self.message.setText(tr(str(exc)))
         self._sync_cap_handle()
         if self.cap_handle is not None:
@@ -1001,13 +1088,22 @@ class FaceEditDialog(QtWidgets.QDialog):
 
     def current(self):
         live = self.manager.parametric_graph
-        return live is self.graph and live.to_data() == self.baseline
+        return (live is self.graph and (not self.healing or self._heal_preview.current(self.manager))
+                and live.to_data() == self.baseline)
 
     def accept(self):
+        if self._closed or self._computing_heal:
+            return
         if self.cap_handle is not None and self.cap_handle.gesture is not None:
             return
-        if not self.current():
-            self.message.setText(self.translate('The model changed. Reopen this tool.'))
+        if not self.current() or (self.healing and self.candidate is not None
+                                  and self._heal_preview.key != (self.indices(), self._heal_options())):
+            if self.healing:
+                self.candidate = self.result_shape = None
+                self._clear_preview()
+                self.manager.plotter.render()
+            self.message.setText(self.translate('The model changed. Review Delete again.' if self.healing
+                                                else 'The model changed. Reopen this tool.'))
             self.ok.setEnabled(False)
             return
         if self.moving and self.axial_caps.isChecked() and self.cap_local.isChecked():
@@ -1017,7 +1113,14 @@ class FaceEditDialog(QtWidgets.QDialog):
                 field.setFocus()
                 return
             self.refresh()
-        if self.candidate is not None:
+        if self.candidate is None:
+            return
+        if self.healing and self._heal_preview.marker is not None:
+            # Installing a prefix replays later history in the finished slot.
+            # Keep any other native Delete in that suffix in the worker too.
+            with self._heal_preview.executor():
+                super().accept()
+        else:
             super().accept()
 
     def cleanup(self, *_):
@@ -1029,5 +1132,13 @@ class FaceEditDialog(QtWidgets.QDialog):
         if self.history_widget is not None:
             self.history_widget.close()
             self.history_widget = None
+        if self.healing:
+            if self.result() != QtWidgets.QDialog.Accepted:
+                self.candidate = self.result_shape = None
+            elif self._cell_highlight is not None:
+                self.manager.plotter.remove_actor(self._cell_highlight, reset_camera=False, render=False)
+            for actor in self._hidden_selection:
+                actor.SetVisibility(True)
+            self._hidden_selection.clear()
         self.manager.refresh_camera_clipping()
         self.manager.plotter.render()

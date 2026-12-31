@@ -29,8 +29,10 @@ class SectionController:
         self.pick.SetTolerance(.004)
         self.pick.PickFromListOn()
         self._surface = None
+        self._surface_stamp = None
         self._topology = None
         self._pieces = ()
+        self._hidden = frozenset()
         self._last_resolved = {}
         self._section_statuses = {}
         self._resolution_model = None
@@ -223,8 +225,14 @@ class SectionController:
                                                            prepare=self.prepare_sketch, apply=self.apply_sketch))
         self.editor, self.preview = dialog, None
         dialog.preview_changed.connect(self.preview_cut)
+        bar = self.owner.window.statusBar() if isinstance(self.owner.window, QtWidgets.QMainWindow) else None
+        if bar is not None:
+            dialog.instruction_changed.connect(bar.showMessage)
+            bar.showMessage(dialog.message.text())
 
         def finish(result):
+            if bar is not None and bar.currentMessage() == dialog.message.text():
+                bar.clearMessage()
             self.close_handles()
             self.editor, self.preview = None, None
             if result == QtWidgets.QDialog.Accepted and dialog.accepted_cut is not None:
@@ -394,13 +402,27 @@ class SectionController:
         if source is None or self.manager.current_part is None:
             return ()
         topology = self.browser.body_topology()
+        hidden = frozenset(self.browser.hidden_bodies)
         changed = self._surface is None or source.GetAddressAsString('') != self._surface.GetAddressAsString('')
-        if changed or topology is not self._topology:
+        # A remesh can replace the cells or restore face IDs in place.
+        stamp = source.GetMTime()
+        if changed or stamp != self._surface_stamp or topology is not self._topology or self._hidden != hidden:
             self._surface, self._topology = source, topology
+            self._surface_stamp = stamp
+            self._hidden = hidden
             mesh = pv.wrap(source)
             faces = mesh.cell_data.get('face_id')
+            solids = tuple(self.manager.current_part.solids())
             pieces = []
-            if faces is not None:
+            if len(solids) == 1 and not hidden and mesh.n_cells:
+                # A single solid needs no face-ID grouping. Some intermediate
+                # display meshes have no face_id array during a rebuild.
+                pieces.append((0, mesh, solids[0]))
+            elif faces is None and mesh.n_cells:
+                # The combined mesh cannot be assigned to any one body.
+                # Intersect only visible native solids until the IDs return.
+                pieces.extend((i, None, solid) for i, solid in enumerate(solids) if i not in hidden)
+            elif faces is not None:
                 # The Browser has already removed all cells belonging to
                 # hidden bodies. Split only the remaining indexed surface.
                 faces = np.asarray(faces, dtype=np.intp)
@@ -418,12 +440,13 @@ class SectionController:
                     if len(cells):
                         piece = (mesh if len(cells) == mesh.n_cells else
                                  mesh.extract_cells(cells).extract_surface(algorithm='dataset_surface'))
-                        pieces.append((int(index), piece))
+                        solid = solids[index] if 0 <= index < len(solids) else None
+                        pieces.append((int(index), piece, solid))
             self._pieces = tuple(pieces)
         colors = (getattr(self.browser, '_presented_material_colors', {}) |
                   getattr(self.browser, '_rendered_body_colors', {}) |
                   getattr(self.browser, '_presented_component_colors', {}))
-        return tuple(SectionBody(index, mesh, colors.get(index)) for index, mesh in self._pieces)
+        return tuple(SectionBody(index, mesh, colors.get(index), solid) for index, mesh, solid in self._pieces)
 
     def _overlays(self):
         controls = self.owner.view_controls

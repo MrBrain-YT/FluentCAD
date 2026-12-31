@@ -1,5 +1,7 @@
 """Camera-aligned navigation cube with separate face, edge and corner targets."""
+from functools import lru_cache
 from itertools import product
+import math
 import weakref
 
 import numpy as np
@@ -14,10 +16,12 @@ AXIS_NAMES = (
     ('Front', 'Back'),
     ('Bottom', 'Top'),
 )
+INNER = .73
+PARALLEL_SCALE = 1.55
 
 
 def _regions():
-    inner = .73
+    inner = INNER
     free_positions = {
         0: [()],
         1: [(-inner,), (inner,)],
@@ -53,38 +57,52 @@ def _translated_cube_word(translate, word):
 SIDES = {'left': (-1, 0), 'right': (1, 0), 'up': (0, -1), 'down': (0, 1)}
 
 
+def _mix(a, b, amount):
+    return QtGui.QColor(*(round(x + (y - x) * amount)
+                          for x, y in zip(a.getRgb()[:3], b.getRgb()[:3])))
+
+
 class CubeButton(QtWidgets.QToolButton):
     def __init__(self, parent):
         super().__init__(parent)
         self.setAutoRaise(True)
+        self.setCursor(QtCore.Qt.PointingHandCursor)
+        self.setFocusPolicy(QtCore.Qt.TabFocus)
 
     def hit_region(self):
         # The VTK host uses a native mask. Include the whole reachable target,
         # not just the few pixels of the painted glyph.
         bounds = QtGui.QPainterPath()
-        bounds.addRoundedRect(QtCore.QRectF(self.geometry()), 3., 3.)
+        bounds.addRoundedRect(QtCore.QRectF(self.geometry()), 5., 5.)
         return QtGui.QRegion(bounds.toFillPolygon().toPolygon())
 
     def draw_control(self, painter):
         painter.setRenderHint(QtGui.QPainter.Antialiasing)
         colors = self.palette()
-        active = self.underMouse() or self.hasFocus() or self.isDown()
+        active = self.isEnabled() and (self.underMouse() or self.hasFocus() or self.isDown())
         # These controls occupy holes in a native window mask. Paint the
         # whole target even at rest so unused pixels never expose its native
         # backing surface (black on some Windows compositors).
-        painter.setPen(colors.color(QtGui.QPalette.Mid) if self.hasFocus() else QtCore.Qt.NoPen)
-        painter.setBrush(colors.color(QtGui.QPalette.Window if active else QtGui.QPalette.Base))
-        painter.drawRoundedRect(QtCore.QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 3., 3.)
-        group = QtGui.QPalette.Active if self.isEnabled() else QtGui.QPalette.Disabled
-        role = QtGui.QPalette.Link if active and self.isEnabled() else QtGui.QPalette.WindowText
+        fill = colors.color(QtGui.QPalette.Base)
+        ink = colors.color(QtGui.QPalette.Text)
+        border = colors.color(QtGui.QPalette.Mid)
+        if active:
+            border = colors.color(QtGui.QPalette.Highlight)
+            fill = border.darker(115) if self.isDown() else border
+            ink = colors.color(QtGui.QPalette.HighlightedText)
+        painter.setPen(QtGui.QPen(border, 1.))
+        painter.setBrush(fill)
+        painter.drawRoundedRect(QtCore.QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 4.5, 4.5)
+        painter.translate(self.width() / 2, self.height() / 2)
+        painter.scale(self.width() / 24, self.height() / 24)
         painter.setPen(QtCore.Qt.NoPen)
-        painter.setBrush(colors.color(group, role))
+        painter.setBrush(ink)
+        return ink
 
 
 class AdjacentFaceButton(CubeButton):
     def __init__(self, parent, side):
         super().__init__(parent)
-        self.setFixedSize(22, 22)
         title = f'View adjacent face ({side})'
         self.source_label = title
         self.setAccessibleName(title)
@@ -92,63 +110,58 @@ class AdjacentFaceButton(CubeButton):
         self.angle = {'right': 0, 'down': 90, 'left': 180, 'up': 270}[side]
 
     def paintEvent(self, event):
-        painter = QtGui.QPainter(self)
-        self.draw_control(painter)
-        painter.translate(11, 11)
-        painter.rotate(self.angle)
-        painter.drawPolygon(QtGui.QPolygon([QtCore.QPoint(-3, -5), QtCore.QPoint(4, 0), QtCore.QPoint(-3, 5)]))
+        with QtGui.QPainter(self) as painter:
+            self.draw_control(painter)
+            painter.rotate(self.angle)
+            painter.drawPolygon(QtGui.QPolygon([QtCore.QPoint(-3, -5), QtCore.QPoint(4, 0), QtCore.QPoint(-3, 5)]))
 
 
 class HomeButton(CubeButton):
     def __init__(self, parent, callback):
         super().__init__(parent)
-        self.setFixedSize(24, 24)
         self.setAccessibleName('Home · Isometric view')
         self.setToolTip(self.accessibleName())
         self.clicked.connect(callback)
-        self.outline = QtGui.QPolygon([QtCore.QPoint(x, y) for x, y in
-                                      ((2, 12), (13, 3), (24, 12), (21, 12), (21, 23),
-                                       (5, 23), (5, 12))])
+        self.outline = QtGui.QPolygonF([QtCore.QPointF(x, y) for x, y in
+                                       ((-8, 0), (0, -7), (8, 0), (6, 0), (6, 7),
+                                        (2, 7), (2, 1), (-2, 1), (-2, 7), (-6, 7), (-6, 0))])
 
     def paintEvent(self, event):
-        painter = QtGui.QPainter(self)
-        self.draw_control(painter)
-        painter.translate(2., 2.)
-        painter.scale(.76, .76)
-        painter.drawPolygon(self.outline)
-        painter.setBrush(self.palette().color(QtGui.QPalette.Window))
-        painter.drawRect(11, 15, 4, 8)
+        with QtGui.QPainter(self) as painter:
+            self.draw_control(painter)
+            painter.drawPolygon(self.outline)
 
 
 class RollButton(CubeButton):
     def __init__(self, parent, direction):
         super().__init__(parent)
-        self.setFixedSize(24, 22)
         title = 'Rotate view counterclockwise 90°' if direction > 0 else 'Rotate view clockwise 90°'
         self.source_label = title
         self.setAccessibleName(title)
         self.setToolTip(title)
-        path = QtGui.QPainterPath(QtCore.QPointF(2, 10))
-        path.lineTo(9, 3)
-        path.lineTo(9, 7)
-        path.lineTo(13, 7)
-        path.cubicTo(18, 7, 21, 10, 21, 15)
-        path.lineTo(21, 18)
-        path.lineTo(17, 18)
-        path.lineTo(17, 15)
-        path.cubicTo(17, 13, 16, 12, 13, 12)
-        path.lineTo(9, 12)
-        path.lineTo(9, 16)
-        path.closeSubpath()
-        self.arrow = path if direction > 0 else QtGui.QTransform(-1, 0, 0, 1, 23, 0).map(path)
-        self.outline = self.arrow.toFillPolygon().toPolygon()
+        path = QtGui.QPainterPath(QtCore.QPointF(0, 6))
+        path.arcTo(-6, -6, 12, 12, -90, 225)
+        path.moveTo(-5, -7)
+        path.lineTo(-5, -3)
+        path.lineTo(-1, -3)
+        self.arrow = path if direction > 0 else QtGui.QTransform.fromScale(-1, 1).map(path)
 
     def paintEvent(self, event):
-        painter = QtGui.QPainter(self)
-        self.draw_control(painter)
-        painter.translate(2., 1.)
-        painter.scale(.84, .84)
-        painter.drawPath(self.arrow)
+        with QtGui.QPainter(self) as painter:
+            ink = self.draw_control(painter)
+            painter.setBrush(QtCore.Qt.NoBrush)
+            painter.setPen(QtGui.QPen(ink, 2., QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
+            painter.drawPath(self.arrow)
+
+
+@lru_cache(maxsize=48)
+def _caption(font, label):
+    # Fit the ink itself (including Cyrillic capitals), independent of the
+    # font's line spacing, DPI and platform-specific small-size hinting.
+    path = QtGui.QPainterPath()
+    path.addText(0., 0., font, label.upper())
+    path.translate(-path.boundingRect().center())
+    return path
 
 
 class CubeScene:
@@ -185,7 +198,7 @@ class CubeScene:
         self.window.AddRenderer(self.renderer)
         self.camera = self.renderer.GetActiveCamera()
         self.camera.ParallelProjectionOn()
-        self.camera.SetParallelScale(1.55)
+        self.camera.SetParallelScale(PARALLEL_SCALE)
         self.camera.SetClippingRange(2., 12.)
 
         self.picker = vtk.vtkCellPicker()
@@ -195,26 +208,30 @@ class CubeScene:
         self.image = QtGui.QImage()
         self.state = None
 
-    @staticmethod
-    def _face_color(direction, dark, hovered):
-        if direction == hovered:
-            return (105, 161, 206) if dark else (126, 182, 223)
-        if direction.count(0) == 2:
-            return (134, 151, 170) if dark else (234, 234, 234)
-        return (105, 120, 138) if dark else (207, 207, 207)
-
-    def render(self, size, direction, up, dark, hovered, face_words=FACE_WORDS):
-        state = size, direction, up, dark, hovered, face_words
+    def render(self, size, direction, up, dark, hovered, face_words=FACE_WORDS, *,
+               palette=None, font=None, pixel_ratio=1.):
+        if palette is None:
+            from UI.main.theme import DARK, LIGHT, theme_palette
+            palette = theme_palette(DARK if dark else LIGHT)
+        font = QtGui.QFont(font or QtWidgets.QApplication.font())
+        font.setPixelSize(64)
+        font.setWeight(QtGui.QFont.DemiBold)
+        # A late font registration can change the resolved family without
+        # changing the widget's requested family (notably on Windows).
+        if family := QtGui.QFontInfo(font).family():
+            font.setFamily(family)
+        state = size, direction, up, dark, hovered, face_words, QtGui.QPalette(palette), font, pixel_ratio
         if state != self.state:
             self.window.SetSize(*size)
             self.camera.SetPosition(*(-6 * np.asarray(direction)))
             self.camera.SetViewUp(*up)
             self.camera.OrthogonalizeViewUp()
-            self.image = self._paint_projected_cube(size, direction, self.camera.GetViewUp(), dark, hovered, face_words)
+            self.image = self._paint_projected_cube(size, direction, self.camera.GetViewUp(), dark, hovered,
+                                                     face_words, palette, font, pixel_ratio)
             self.state = state
         return self.image
 
-    def _paint_projected_cube(self, size, direction, screen_up, dark, hovered, face_words=FACE_WORDS):
+    def _paint_projected_cube(self, size, direction, screen_up, dark, hovered, face_words, palette, font, pixel_ratio):
         """Paint the same 26 regions that the picker uses."""
         width, height = size
         image = QtGui.QImage(width, height, QtGui.QImage.Format_ARGB32_Premultiplied)
@@ -224,7 +241,7 @@ class CubeScene:
             self.renderer.SetWorldPoint(*vertex, 1.)
             self.renderer.WorldToDisplay()
             x, y, depth = self.renderer.GetDisplayPoint()
-            return QtCore.QPointF(x, height - 1 - y), depth
+            return QtCore.QPointF(x, height - y), depth
 
         visible = []
         for normal, vertices, name in REGIONS:
@@ -235,17 +252,45 @@ class CubeScene:
                                 normal, name, polygon))
         with QtGui.QPainter(image) as painter:
             painter.setRenderHint(QtGui.QPainter.Antialiasing)
-            painter.setRenderHint(QtGui.QPainter.TextAntialiasing)
-            outline = QtGui.QColor('#596b80' if dark else '#969696')
-            for _, normal, name, polygon in sorted(visible, key=lambda item: item[0], reverse=True):
-                light = abs(np.dot(direction, normal)) / np.linalg.norm(normal)
-                color = QtGui.QColor(*self._face_color(normal, dark, hovered)).darker(round(123 - 23 * light))
+            base = palette.color(QtGui.QPalette.Base)
+            ink = palette.color(QtGui.QPalette.Text)
+            accent = palette.color(QtGui.QPalette.Highlight)
+            selected = palette.color(QtGui.QPalette.HighlightedText)
+            outline = _mix(palette.color(QtGui.QPalette.Mid), ink, .23)
+            surface = _mix(base, accent, .08)
+            pen = QtGui.QPen(outline, max(1., pixel_ratio * .85))
+            pen.setJoinStyle(QtCore.Qt.RoundJoin)
+            painter.setPen(pen)
+            silhouette = QtGui.QPainterPath()
+            # A fixed light above the cube separates equally foreshortened
+            # isometric faces. Give the selected bevel the last stroke.
+            for _, normal, name, polygon in sorted(visible, key=lambda item: (item[1] == hovered, -item[0])):
+                shade = .055 + .045 * abs(normal[0]) - .055 * normal[2]
+                if normal.count(0) != 2:
+                    shade += .105
+                color = _mix(surface, ink, .29 - shade if dark else shade)
+                if normal == hovered:
+                    color = _mix(accent, selected, .16) if dark else accent
+                    pen.setColor(_mix(accent, selected, .60) if dark else accent)
+                    painter.setPen(pen)
                 painter.setBrush(color)
-                painter.setPen(QtGui.QPen(outline, max(1., height / 145)))
                 painter.drawPolygon(polygon)
+                silhouette.addPolygon(polygon)
+                silhouette.closeSubpath()
+            # The native mask snaps to whole logical pixels. Reinforce only
+            # the inside of the perimeter so fractional DPI can't cut gaps
+            # in a thin outline or expand the footprint over the model.
+            painter.save()
+            painter.setCompositionMode(QtGui.QPainter.CompositionMode_SourceAtop)
+            pen.setColor(outline)
+            pen.setWidthF(2. * pixel_ratio)
+            painter.strokePath(silhouette.simplified(), pen)
+            painter.restore()
             labels = dict(zip(FACE_WORDS, face_words, strict=True))
             for _, normal, name, _ in visible:
-                if normal.count(0) != 2:
+                # Near the silhouette the projected type collapses to a
+                # hairline. Keep the pickable region and its full tooltip.
+                if normal.count(0) != 2 or abs(np.dot(direction, normal)) < .28:
                     continue
                 up = np.array((0, 0, 1) if normal[0] or normal[1] else (0, 1, 0))
                 if np.dot(up, screen_up) < -1.e-6:
@@ -254,21 +299,21 @@ class CubeScene:
                 center, _ = project(np.asarray(normal))
                 end_x, _ = project(np.asarray(normal) + right)
                 end_y, _ = project(np.asarray(normal) - up)
-                horizontal, vertical = (end_x - center) / 40, (end_y - center) / 40
+                horizontal, vertical = end_x - center, end_y - center
+                path = _caption(font, labels[name])
+                bounds = path.boundingRect()
+                if bounds.isEmpty():
+                    continue
+                cap_height = max(.26, 6.5 * pixel_ratio * (2 * PARALLEL_SCALE) / height)
+                sy = min(cap_height / bounds.height(), 1.65 / bounds.width())
+                sx = min(sy, 1.30 / bounds.width())
                 painter.save()
-                painter.setTransform(QtGui.QTransform(horizontal.x(), horizontal.y(),
-                                                       vertical.x(), vertical.y(), center.x(), center.y()))
-                font = painter.font()
-                font.setPixelSize(15)
-                font.setBold(True)
-                label = labels[name].upper()
-                usable_width = 56.
-                width_at_default_size = QtGui.QFontMetricsF(font).horizontalAdvance(label)
-                if width_at_default_size > usable_width:
-                    font.setPixelSize(max(8, int(15 * usable_width / width_at_default_size)))
-                painter.setFont(font)
-                painter.setPen(QtGui.QColor('#121c28' if dark else '#555555'))
-                painter.drawText(QtCore.QRectF(-34, -10, 68, 20), QtCore.Qt.AlignCenter, label)
+                painter.setTransform(QtGui.QTransform(horizontal.x() * sx, horizontal.y() * sx,
+                                                       vertical.x() * sy, vertical.y() * sy, center.x(), center.y()))
+                text_color = selected if normal == hovered else ink
+                painter.setBrush(text_color)
+                painter.setPen(QtGui.QPen(text_color, 1.2))
+                painter.drawPath(path)
                 painter.restore()
         return image
 
@@ -298,8 +343,7 @@ class NavigationCube(QtWidgets.QFrame):
         # The VTK viewport is a native child window. Keep its sibling opaque to
         # the window system and cut away the background with the silhouette.
         self.setAttribute(QtCore.Qt.WA_NativeWindow)
-        self.setFixedSize(142, 148)
-        self.configured_size = 142
+        self.configured_size = CUBE_SIZES['Normal']
         self.automatic_size = False
         self.rotatable = True
         self.setMouseTracking(True)
@@ -323,7 +367,7 @@ class NavigationCube(QtWidgets.QFrame):
         self.scene = CubeScene()
         self.modeling_orientation = DEFAULT_MODELING_ORIENTATION
         self.cube_front = 0
-        self.canvas = QtCore.QRect(6, 24, 130, 122)
+        self.canvas = QtCore.QRect()
         self.mask_state = None
         self._sync_face_controls()
         self._watch_camera()
@@ -409,23 +453,38 @@ class NavigationCube(QtWidgets.QFrame):
         if self.automatic_size:
             size = min(CUBE_SIZES['Large'], max(CUBE_SIZES['Tiny'],
                        round(min(viewport.width() * .15, viewport.height() * .29))))
-        changed = self.width() != size
+        # A temporary narrow split must not crop the controls or overwrite
+        # the user's configured size. Restore it as soon as the pane fits.
+        available = min(viewport.width(), viewport.height() - 6)
+        size = min(size, max(CUBE_SIZES['Tiny'], available))
+        changed = self.canvas.isEmpty() or self.width() != size
         if changed:
             self.setFixedSize(size, size + 6)
-            self.canvas = QtCore.QRect(6, 24, size - 12, size - (30 if size < 120 else 20))
+            step = min(22, max(18, round(size / 7)))
+            # A rolled axial view extends as far as the outer bevel
+            # vertex (1, INNER), even when the roll isn't a multiple of 90°.
+            extent = math.hypot(1., INNER) / (2 * PARALLEL_SCALE)
+            height = min(size - 20, math.floor((size / 2 - step - 3) / extent))
+            self.canvas = QtCore.QRect(6, (size - height) // 2 + 5, size - 12, height)
+            right_space = (size - step) // 2
+            gap = 1 if right_space < 42 else 2
+            roll = min(24, (right_space - 3 * gap) // 2)
+            center = QtCore.QRectF(self.canvas).center()
+            reach = height * extent + 2 + step / 2
+            top = round(center.y() - reach - roll / 2)
+            self.home.setFixedSize(roll, roll)
+            self.home.move(gap, top)
+            for i, button in enumerate(self.roll_buttons):
+                button.setFixedSize(roll, roll)
+                button.move(size - (2 - i) * (roll + gap), top)
+            for side, (dx, dy) in SIDES.items():
+                button = self.face_buttons[side]
+                button.setFixedSize(step, step)
+                button.move(round(center.x() + dx * reach - step / 2),
+                            round(center.y() + dy * reach - step / 2))
             self.mask_state = None
-        self.home.move(3, 3)
-        for i, button in enumerate(self.roll_buttons):
-            button.move(size - 51 + i * 24, 3 + i * 3)
-        center = QtCore.QRectF(self.canvas).center()
-        reach = self.canvas.height() / 3.1 + 12
-        for side, (dx, dy) in SIDES.items():
-            button = self.face_buttons[side]
-            x = round(center.x() + dx * reach - button.width() / 2)
-            y = round(center.y() + dy * reach - button.height() / 2)
-            button.move(max(0, min(size - button.width(), x)),
-                        max(0, min(self.height() - button.height(), y)))
-        self.move(max(0, viewport.width() - self.width() - 12), 12)
+        self.move(max(0, viewport.width() - self.width() - 12),
+                  max(0, min(12, viewport.height() - self.height())))
         self.raise_()
         self.update()
         if changed:
@@ -433,27 +492,30 @@ class NavigationCube(QtWidgets.QFrame):
 
     def _image(self):
         ratio = self.devicePixelRatioF()
-        size = round(self.canvas.width() * ratio), round(self.canvas.height() * ratio)
-        dark = self.palette().color(QtGui.QPalette.Window).lightness() < 125
+        size = (self.canvas.size() * ratio).toTuple()
+        palette = self.palette()
+        dark = palette.color(QtGui.QPalette.Base).lightness() < 125
         mode, front = self.modeling_orientation, self.cube_front
         direction = from_world(np.round(self._camera.GetDirectionOfProjection(), 12), mode, front)
         up = from_world(np.round(self._camera.GetViewUp(), 12), mode, front)
         hovered = from_world(self.hovered, mode, front) if self.hovered is not None else None
-        return self.scene.render(size, direction, up, dark, hovered, self._face_words)
+        return self.scene.render(size, direction, up, dark, hovered, self._face_words,
+                                 palette=palette, font=self.font(), pixel_ratio=ratio)
 
     def _target_at(self, point):
         if not QtCore.QRectF(self.canvas).contains(point):
             return None, ''
         image = self._image()
         x = (point.x() - self.canvas.x()) * image.width() / self.canvas.width()
-        y = image.height() - 1 - (point.y() - self.canvas.y()) * image.height() / self.canvas.height()
+        y = image.height() - (point.y() - self.canvas.y()) * image.height() / self.canvas.height()
         direction, label = self.scene.pick(x, y)
         return (to_world(direction, self.modeling_orientation, self.cube_front) if direction is not None else None), label
 
     def paintEvent(self, event):
         super().paintEvent(event)
         image = self._image()
-        state = image.cacheKey(), self.home.geometry(), tuple(button.isHidden() for button in self.face_controls)
+        # A hover, language or palette change doesn't move the silhouette.
+        state = self.scene.state[:3], tuple(button.isHidden() for button in self.face_controls)
         if state != self.mask_state:
             alpha = image.scaled(self.canvas.size(), QtCore.Qt.IgnoreAspectRatio,
                                  QtCore.Qt.SmoothTransformation).createAlphaMask(QtCore.Qt.ThresholdDither)

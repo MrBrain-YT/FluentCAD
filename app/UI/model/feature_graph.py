@@ -12,6 +12,8 @@ import keyword
 import uuid
 import math
 import build123d as cad
+from OCP.TopAbs import TopAbs_SOLID
+from OCP.TopExp import TopExp_Explorer
 
 from UI.model.expressions import evaluate_expression, evaluate_quantity, expression_dependencies
 from UI.model.parameter_annotations import ParameterExpressions
@@ -19,6 +21,7 @@ from UI.model.model_dimension_links import (ALIASES, BINDINGS, alias_sources, ch
                                             dependency_ids as dimension_dependency_ids, dimension_quantity)
 from UI.model.text_user_parameters import split_user_parameters
 from UI.model.body_material import edit_body_materials, material_for_body, validate_body_materials
+from UI.model.delete_face_heal import HealStopped
 from UI.model.solid_operations import build_primitive, build_extrusion, build_revolution
 from UI.model.move_points import reference_translation
 from UI.model.align_faces import align_datum_dependencies, referenced_alignment
@@ -61,6 +64,7 @@ class RebuildError(ValueError):
         super().__init__(message)
         self.feature_id = feature_id
         self.proposed = None
+        self._replay_ids = ()
 
     def repair_prefix(self):
         if self.proposed is None or self.feature_id is None:
@@ -68,7 +72,7 @@ class RebuildError(ValueError):
         features, parameters = self.proposed
         for index, feature in enumerate(features):
             if feature.id == self.feature_id:
-                return FeatureGraph(features[:index], parameters), feature
+                return FeatureGraph(features[:index], parameters, _replay_ids=self._replay_ids), feature
         return None
 
 
@@ -561,7 +565,7 @@ class FeatureGraph:
             raise ValueError('Choose an earlier native triangular Spatial Patch.')
         return fit_triangular_point_patch(source,points,feature.kind)
 
-    def __init__(self, features=(), parameters=None, *, previous=None, design_intent=None):
+    def __init__(self, features=(), parameters=None, *, previous=None, design_intent=None, _replay_ids=None):
         from UI.model.design_intent import HYBRID_DESIGN, validate_design_intent
 
         self._design_intent = validate_design_intent(
@@ -569,9 +573,8 @@ class FeatureGraph:
         self._features = tuple(deepcopy(tuple(features)))
         self._parameters = ParameterExpressions(parameters if parameters is not None else {})
         self._body_materials = previous._body_materials if previous is not None else None
-        self.results = {}
-        self.blocked = {}
-        self.rebuild(previous=previous)
+        self._pending_replay = frozenset()
+        self._evaluate(self._features, self._parameters, previous, _replay_ids)
 
     @property
     def features(self):
@@ -723,10 +726,16 @@ class FeatureGraph:
 
     def before(self, feature_id):
         index = next(i for i, feature in enumerate(self._features) if feature.id == feature_id)
+        return self._prefix(index)
+
+    def _prefix(self, index):
+        if type(index) is not int or not 0 <= index <= len(self._features):
+            raise ValueError('Invalid history marker position.')
         prefix = copy(self)
         prefix._features = self._features[:index]
         ids = {feature.id for feature in prefix._features}
-        for name in ('results', 'body_names', 'blocked', 'link_issues', 'measurements', 'reviewed_touched',
+        prefix._pending_replay = self._pending_replay & ids
+        for name in ('results', 'body_names', 'blocked', 'replay_errors', 'link_issues', 'measurements', 'reviewed_touched',
                      'model_dimension_values', 'drilled_threads', 'fillet_patch_groups'):
             setattr(prefix, name, {key: value for key, value in getattr(self, name).items() if key in ids})
         return prefix
@@ -836,7 +845,7 @@ class FeatureGraph:
         candidate = copy(self)
         candidate._features = tuple(replace(feature, parameters=params) if item is feature else item
                                     for item in self._features)
-        for key in ('results', 'body_names', 'blocked', 'link_issues', 'measurements', 'reviewed_touched',
+        for key in ('results', 'body_names', 'blocked', 'replay_errors', 'link_issues', 'measurements', 'reviewed_touched',
                     'model_dimension_values', 'drilled_threads', 'fillet_patch_groups'):
             setattr(candidate, key, getattr(self, key).copy())
         return candidate
@@ -857,7 +866,13 @@ class FeatureGraph:
     def _solid_id(features, results, step):
         for feature in reversed(features[:step]):
             result = results.get(feature.id)
-            if hasattr(result, 'solids') and result.solids():
+            # A pose preview asks for the active solid on each mouse event.
+            # Testing existence needs the first solid, not wrappers for every
+            # body of the assembly.
+            if isinstance(result, cad.Shape) and result.wrapped is not None:
+                if TopExp_Explorer(result.wrapped, TopAbs_SOLID).More():
+                    return feature.id
+            elif hasattr(result, 'solids') and result.solids():
                 return feature.id
             if feature.id in results and stops_solid_history(feature):
                 break
@@ -874,7 +889,7 @@ class FeatureGraph:
                      if item.kind in SURFACE_KINDS and isinstance(result := self.results.get(item.id), (SurfaceBody, SewnSurfaceBody)))
 
     @staticmethod
-    def _build(features, parameters, previous=None, *, timings=None):
+    def _build(features, parameters, previous=None, *, timings=None, replay_ids=frozenset()):
         if issue := validate_rigid_history(features):
             raise RebuildError(issue[1], issue[0])
         from UI.model.derive_parameters import validate_linked_parameters
@@ -883,6 +898,7 @@ class FeatureGraph:
         quantities = _resolve_parameter_quantities(parameters)
         _, text_parameters = split_user_parameters(parameters)
         values = {name: float(quantity.value) for name, quantity in quantities.items()}
+        replay_errors = {}
         if any(ALIASES in step.parameters or BINDINGS in step.parameters for step in features):
             catalog = alias_sources(features, parameters)
             earlier = set()
@@ -891,7 +907,10 @@ class FeatureGraph:
                 try:
                     bindings_by_id[step.id] = checked_bindings(step, catalog, earlier)
                 except ValueError as exc:
-                    raise RebuildError(f'{step.name}: {exc}', step.id) from exc
+                    if step.id not in replay_ids:
+                        raise RebuildError(f'{step.name}: {exc}', step.id) from exc
+                    if not step.suppressed:
+                        replay_errors[step.id] = str(exc)
                 earlier.add(step.id)
         else:
             catalog, bindings_by_id = {}, {}
@@ -972,6 +991,8 @@ class FeatureGraph:
         if previous is not None and parameters == previous._parameters:
             new_ids = all_ids - {feature.id for feature in previous._features}
             for new, old in zip(features, previous._features):
+                if new.id in replay_errors or (old.id in previous.replay_errors and old.id not in replay_ids):
+                    break
                 component_metadata = same_component_geometry(new, old) and new != old
                 if (not component_metadata and not same_construction_geometry(new, old)
                         and not same_component_placement_geometry(new, old)
@@ -983,6 +1004,7 @@ class FeatureGraph:
                 key = new.id
                 seen.add(key)
                 for source, target in ((previous.results, results), (previous.blocked, blocked),
+                                       (previous.replay_errors, replay_errors),
                                        (previous.body_names, body_names), (previous.link_issues, link_issues),
                                        (previous.measurements, measurements),
                                        (previous.reviewed_touched, reviewed_touched),
@@ -1022,6 +1044,10 @@ class FeatureGraph:
                 blocked[feature.id] = 'Suppressed'
                 record_feature_timing(timings, feature, started, 'suppressed')
                 continue
+            if feature.id in replay_errors:
+                blocked[feature.id] = replay_errors[feature.id]
+                record_feature_timing(timings, feature, started, 'failed')
+                continue
             bound_quantities.clear()
             for alias, owner in bindings_by_id.get(feature.id, {}).items():
                 if alias not in model_dimension_values.get(owner, {}):
@@ -1031,23 +1057,22 @@ class FeatureGraph:
             if feature.id in blocked:
                 record_feature_timing(timings, feature, started, 'blocked')
                 continue
-            source = None
-            if feature.input_id:
-                if feature.input_id == feature.id or feature.input_id not in seen:
-                    raise RebuildError('Dependency is missing or occurs later in the timeline.', feature.id)
-                input_id = feature.input_id
-                if input_id not in results and feature.kind == LINKED_KIND:
-                    from UI.model.linked_occurrence import linked_input_after_suppression
-
-                    input_id = linked_input_after_suppression(feature, features[:index], results)
-                if input_id not in results:
-                    blocked[feature.id] = f'Dependency {feature.input_id} is suppressed or blocked.'
-                    record_feature_timing(timings, feature, started, 'blocked')
-                    continue
-                source = results[input_id]
             failed = False
             extrusion_origins = reviewed_pattern_names = stitch_anchors = None
             try:
+                source = None
+                if feature.input_id:
+                    if feature.input_id == feature.id or feature.input_id not in seen:
+                        raise ValueError('Dependency is missing or occurs later in the timeline.')
+                    input_id = feature.input_id
+                    if input_id not in results and feature.kind == LINKED_KIND:
+                        from UI.model.linked_occurrence import linked_input_after_suppression
+
+                        input_id = linked_input_after_suppression(feature, features[:index], results)
+                    if input_id not in results:
+                        blocked[feature.id] = f'Dependency {feature.input_id} is suppressed or blocked.'
+                        continue
+                    source = results[input_id]
                 args = (construction_parameters(feature) if DISPLAY_EXTENT in feature.parameters
                         else feature.parameters)
                 if ALIASES in args or BINDINGS in args:
@@ -4221,10 +4246,23 @@ class FeatureGraph:
                     model_dimension_values[feature.id] = {
                         alias: dimension_quantity(field, typed_scope)
                         for alias, field in exports_by_id[feature.id].items()}
+            except HealStopped:
+                raise
             except Exception as exc:
                 failed = True
+                if feature.id in replay_ids:
+                    # A failed operation may already have published measurements or
+                    # body metadata. No later operation may observe partial output.
+                    for name in measurements.pop(feature.id, {}):
+                        values.pop(name)
+                    for output in (body_names, link_issues, reviewed_touched, model_dimension_values,
+                                   drilled_threads, fillet_patch_groups):
+                        output.pop(feature.id, None)
+                    blocked[feature.id] = replay_errors[feature.id] = str(exc).strip() or type(exc).__name__
+                    continue
                 failure = RebuildError(f'{feature.name}: {exc}', feature.id)
                 failure.proposed = features, parameters
+                failure._replay_ids = replay_ids
                 raise failure from exc
             finally:
                 if timings is not None:
@@ -4233,32 +4271,36 @@ class FeatureGraph:
             results[feature.id] = result
             if feature.kind in (LINKED_KIND, EXTERNAL_KIND, COMPONENT_MIRROR_KIND):
                 active_links.append(feature)
-        return (results, blocked, body_names, link_issues, measurements, reviewed_touched,
+        return (results, blocked, replay_errors, body_names, link_issues, measurements, reviewed_touched,
                 model_dimension_values, drilled_threads, fillet_patch_groups)
 
-    def rebuild(self, *, previous=None):
-        features = self.features
+    def _retry_ids(self, features):
+        """A rename or a pause keeps a pending operation. A new recipe must validate."""
+        if not self._pending_replay:
+            return frozenset()
+        pending = {item.id: item for item in self._features if item.id in self._pending_replay}
+        return {item.id for item in features if (old := pending.get(item.id)) is not None
+                and replace(item, name=old.name, suppressed=old.suppressed) == old}
+
+    def _evaluate(self, features, parameters, previous, replay_ids=None):
         self._validate_design_features(features)
-        (self.results, self.blocked, self.body_names, self.link_issues,
+        if replay_ids is None:
+            replay_ids = (previous or self)._retry_ids(features)
+        (self.results, self.blocked, self.replay_errors, self.body_names, self.link_issues,
          self.measurements, self.reviewed_touched, self.model_dimension_values,
-         self.drilled_threads, self.fillet_patch_groups) = self._build(features, self.parameters, previous)
-        self._features = features
+         self.drilled_threads, self.fillet_patch_groups) = self._build(
+            features, parameters, previous, replay_ids=replay_ids)
+        self._features, self._parameters = features, parameters
+        # A dependency may have prevented evaluation altogether. Retain the
+        # right to retry that saved operation until it actually builds.
+        self._pending_replay = frozenset(self.blocked).intersection(replay_ids)
+
+    def rebuild(self, *, previous=None):
+        self._evaluate(self.features, self.parameters, previous)
         return self.results
 
     def _commit(self, features, parameters):
-        features = tuple(deepcopy(features))
-        self._validate_design_features(features)
-        parameters = self._parameters.with_expressions(parameters)
-        (results, blocked, body_names, link_issues, measurements,
-         reviewed_touched, model_dimension_values, drilled_threads, fillet_patch_groups) = self._build(features, parameters, self)
-        self._features, self._parameters = features, parameters
-        self.results, self.blocked, self.body_names = results, blocked, body_names
-        self.link_issues = link_issues
-        self.measurements = measurements
-        self.reviewed_touched = reviewed_touched
-        self.model_dimension_values = model_dimension_values
-        self.drilled_threads = drilled_threads
-        self.fillet_patch_groups = fillet_patch_groups
+        self._evaluate(tuple(deepcopy(features)), self._parameters.with_expressions(parameters), self)
 
     def to_data(self):
         from UI.model.design_intent import HYBRID_DESIGN
@@ -4273,6 +4315,8 @@ class FeatureGraph:
             data['parameter_annotations'] = annotations
         if self._body_materials:
             data['body_materials'] = deepcopy(self._body_materials)
+        if self._pending_replay:
+            data['replay_ids'] = sorted(self._pending_replay)
         return data
 
     @classmethod
@@ -4297,8 +4341,13 @@ class FeatureGraph:
             items.append(Feature(**deepcopy(value)))
         materials = validate_body_materials(data.get('body_materials', {}))
         intent = validate_design_intent(data.get('design_intent', HYBRID_DESIGN))
+        replay = data.get('replay_ids', [])
+        if (not isinstance(replay, list) or len(replay) > len(items)
+                or not all(isinstance(key, str) for key in replay) or len(set(replay)) != len(replay)
+                or set(replay) - {item.id for item in items}):
+            raise ValueError('Invalid history replay identifiers.')
         graph = cls(items, ParameterExpressions(parameters, data.get('parameter_annotations', {})),
-                    previous=previous, design_intent=intent)
+                    previous=previous, design_intent=intent, _replay_ids=frozenset(replay))
         graph._body_materials = materials
         return graph
 

@@ -42,6 +42,7 @@ class LostProjectionDialog(QtWidgets.QDialog):
         self.break_link = buttons.addButton(translate('Break Link…'), QtWidgets.QDialogButtonBox.ActionRole)
         self.break_link.setToolTip(translate('Keep the last saved geometry without its source.'))
         self.remove = buttons.addButton(translate('Remove Projection…'), QtWidgets.QDialogButtonBox.ActionRole)
+        self.remove.setProperty('destructiveAction', True)
         self.relink.clicked.connect(lambda: self._choose('relink'))
         self.relink_group.clicked.connect(lambda: self._choose('relink_group'))
         self.repair_direction.clicked.connect(lambda: self._choose('repair_direction'))

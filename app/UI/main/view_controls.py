@@ -16,6 +16,7 @@ from UI.main.layout_grid import (LayoutGridDialog, LayoutGridOverlay, SecondaryL
 from UI.main.move_increment_dialog import MoveIncrementDialog
 from UI.main.named_views_dialog import NamedViewsDialog
 from UI.main.navigation_cube import CUBE_SIZES
+from UI.main.navigation_ui_menu import bind_navigation_text, navigation_text, show_current_icon
 from UI.main.viewport_focus import ViewportFocus
 from UI.main.viewport_origin import ViewportOriginOutlines
 from UI.main.viewport_surface_style import apply_viewport_surface_style
@@ -64,6 +65,22 @@ def cube_navigation_allowed(owner):
             and content.isAncestorOf(dialog) and not dialog.isWindow() and not dialog.isHidden())
 
 
+class _ViewportScale(QtCore.QObject):
+    """Reapply device-pixel line widths when the window changes displays."""
+
+    def __init__(self, viewport, refresh):
+        super().__init__(viewport)
+        self.timer = QtCore.QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(refresh)
+        viewport.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QtCore.QEvent.DevicePixelRatioChange:
+            self.timer.start(0)
+        return False
+
+
 class ViewControls:
     def __init__(self, owner):
         self.owner = owner
@@ -80,6 +97,9 @@ class ViewControls:
         self.grid_lock_mm = None
         self.grid_overlay = LayoutGridOverlay(owner, self)
         self.edge_overlay = DisplayEdgeOverlay(owner.plotter.renderer)
+        viewport = getattr(owner, 'viewport', owner.plotter)
+        self._viewport_scale = (_ViewportScale(viewport, self.refresh_display)
+                                if isinstance(viewport, QtWidgets.QWidget) else None)
         self.viewport_scene = None
         self.viewport_focus = None
         self.secondary_overlays = {}
@@ -94,6 +114,7 @@ class ViewControls:
         other_actions = tuple(self.menu.actions())
         first = other_actions[0] if other_actions else None
         self.projection_menu = QtWidgets.QMenu('Camera', self.menu)
+        self.projection_menu.setIcon(tool_icon('projection'))
         self.projection_options = {}
         group = QtGui.QActionGroup(self.projection_menu)
         for parallel, label in ((True, 'Orthographic'), (False, 'Perspective')):
@@ -125,15 +146,18 @@ class ViewControls:
         self.dim_edges_action = self.style_menu.addAction('Hidden Edge Dimming…', self.edit_hidden_edges)
         self.style_menu.aboutToShow.connect(self.sync_visual_style)
         self.component_colors_action = QtGui.QAction('Component Color Cycling', self.menu)
+        self.component_colors_action.setIcon(tool_icon('appearance'))
         self.component_colors_action.setCheckable(True)
         self.component_colors_action.setProperty('shortcutLabel', 'Shift+N')
         self.component_colors_action.setToolTip('Temporarily tint solid bodies by component without editing Appearance.')
         self.component_colors_action.triggered.connect(self.set_component_color_cycling)
         self.menu.insertAction(first, self.component_colors_action)
         self.environment = EnvironmentControls(owner, self.menu, first, self._environment_changed)
+        self.environment.menu.setToolTipsVisible(True)
         self.environment.menu.aboutToShow.connect(self._sync_environment_commands)
         self.ground_visible = False
         self.ground = None
+        self.environment.menu.addSeparator()
         self.ground_action = self.environment.menu.addAction('Ground Plane')
         self.ground_action.setCheckable(True)
         self.ground_action.setToolTip('Show a display-only floor in the shaded Design viewport')
@@ -152,6 +176,8 @@ class ViewControls:
         self.ground_reflection_action.triggered.connect(self.set_ground_reflection)
         self.graphics = GraphicsMenu(owner, self.menu, first)
         self.visibility_menu = QtWidgets.QMenu('Object Visibility', self.menu)
+        self.visibility_menu.setIcon(tool_icon('nav_look'))
+        self.visibility_menu.setToolTipsVisible(True)
         self.menu.insertMenu(first, self.visibility_menu)
         self.visibility_actions = {}
         for category, label in CATEGORY_LABELS.items():
@@ -184,10 +210,12 @@ class ViewControls:
 
         self.menu.addSeparator()
         self.more_view_menu = self.menu.addMenu('More View Commands')
+        self.more_view_menu.setIcon(tool_icon('nav_more'))
         for action in other_actions:
             self.more_view_menu.addAction(action)
             self.menu.removeAction(action)
         self.named_menu = self.more_view_menu.addMenu('Named Views')
+        self.named_menu.setToolTipsVisible(True)
         self.named_menu.aboutToShow.connect(self.refresh_named_menu)
         home = self.more_view_menu.addMenu('Home View')
         self.home_options = self._add_home_commands(home)
@@ -218,7 +246,7 @@ class ViewControls:
                 self.cube_sizes[size] = action
             self.cube_menu.aboutToShow.connect(self._sync_cube_menu)
             cube.menuRequested.connect(self.cube_menu.popup)
-        self.more_view_menu.addAction('Orbit around selection', self.center_on_selection)
+        self.more_view_menu.addAction(tool_icon('nav_orbit'), 'Orbit around selection', self.center_on_selection)
         self.menu.addSeparator()
         self.full_screen = CanvasFullScreen(
             owner.window, lambda title: owner.shell_language.text(title) if hasattr(owner, 'shell_language') else title)
@@ -259,8 +287,14 @@ class ViewControls:
 
         self.viewport_menu.aboutToShow.connect(self.sync_viewport_menu)
         self.menu.aboutToShow.connect(self.sync_display_menu)
+        for popup in (self.more_view_menu, home, self.cube_menu, self.environment.menu, self.visibility_menu):
+            if popup is not None:
+                bind_navigation_text(owner, popup)
         self.sync_viewport_menu()
         self.set_display(self.display)
+
+    def _tr(self, source):
+        return navigation_text(self.owner, source)
 
     @property
     def camera(self):
@@ -443,8 +477,7 @@ class ViewControls:
                 overlay = self.secondary_overlays[renderer] = DisplayEdgeOverlay(
                     renderer, shared_geometry=self.edge_overlay)
             mode = self.viewport_display.style(key, self.display)
-            linework = overlay.show(mode, part, actor, browser.hidden_bodies, high_contrast=high_contrast,
-                                    hidden_dimming=self._hidden_edge_dimming(), manage_depth_mask=False)
+            linework = self._show_edges(overlay, mode, part, actor, high_contrast, manage_depth_mask=False)
             apply_viewport_surface_style(actor, mode, linework=linework)
             if actor is not None:
                 browser.set_actor_surface_textures(actor, enabled=DISPLAY_STYLES[mode].faces)
@@ -452,6 +485,7 @@ class ViewControls:
             renderer.SetUseHiddenLineRemoval(DISPLAY_STYLES[mode].depth_mask)
 
     def sync_grid_lock_menu(self):
+        self.axes_action.setText(self._tr('Show origin axes'))
         if (action := getattr(self, 'grid_lock_action', None)) is not None:
             action.setChecked(self.grid_lock_mm is not None)
         if (action := getattr(self, 'sketch_increment_action', None)) is not None:
@@ -564,7 +598,7 @@ class ViewControls:
 
     def enable_hybrid_projection(self):
         if not self._camera_commands_allowed():
-            self.owner.report_status('Finish the active operation before switching projection.')
+            self.owner.report_status(self._tr('Finish the active operation before switching projection.'))
             self.sync_projection()
             return False
         self.hybrid_projection.set_enabled(True)
@@ -579,7 +613,7 @@ class ViewControls:
 
     def set_projection(self, parallel):
         if not self._camera_commands_allowed():
-            self.owner.report_status('Finish the active operation before switching projection.')
+            self.owner.report_status(self._tr('Finish the active operation before switching projection.'))
             self.sync_projection()
             return False
         before = self.camera.snapshot()
@@ -596,7 +630,7 @@ class ViewControls:
         self.hybrid_projection.set_enabled(False)
         if after is not None:
             self.camera.restore(after)
-            self.owner.report_status('Orthographic view' if parallel else 'Perspective view')
+            self.owner.report_status(self._tr('Orthographic view' if parallel else 'Perspective view'))
         self._remember_active_display()
         self.sync_projection()
         if (documents := getattr(self.owner, 'documents', None)) is not None:
@@ -605,11 +639,16 @@ class ViewControls:
 
     def sync_display_menu(self):
         active = self._active_display_pane()
-        local = f'Applies to the active view: {active.title()}' if active is not None else 'Applies to this view'
+        local = self._tr('Applies to this view')
+        if active is not None:
+            title = active.title()
+            label = self._tr('Model') if active == 'model' else self._tr(f'ViewCube face {title}')
+            local = self._tr('Applies to the active view: {view}').format(
+                view=title if label == f'ViewCube face {title}' else label)
         self.style_menu.menuAction().setToolTip(local)
         self.projection_menu.menuAction().setToolTip(local)
         for menu in (self.environment.menu, self.graphics.preset_menu, self.graphics.effects_menu, self.visibility_menu):
-            menu.menuAction().setToolTip('Applies to all views')
+            menu.menuAction().setToolTip(self._tr('Applies to all views'))
         self.sync_visual_style()
         self.sync_projection()
         self._sync_environment_commands()
@@ -624,6 +663,7 @@ class ViewControls:
             enabled = getattr(browser, 'component_color_cycling', False)
         with QtCore.QSignalBlocker(self.component_colors_action):
             self.component_colors_action.setChecked(enabled)
+        self.component_colors_action.setIconVisibleInMenu(not enabled)
         changed = browser.set_component_color_cycling(enabled)
         if changed and not restore:
             self.refresh_display()
@@ -637,6 +677,8 @@ class ViewControls:
         for key, action in self.style_actions.items():
             with QtCore.QSignalBlocker(action):
                 action.setChecked(key == self.display)
+        show_current_icon(self.style_menu, self.style_actions.values())
+        self.active_style_menu.setIcon(self.style_menu.icon())
 
     def set_display(self, style, *, remember=True):
         self.display = style
@@ -684,6 +726,38 @@ class ViewControls:
         if getattr(operation, 'kind', None) == 'interference':
             operation.overlay.after_display_style(actor, primary=primary)
 
+    def _show_edges(self, overlay, mode, part, actor, high_contrast, *, manage_depth_mask):
+        visible = overlay.show(mode, part, actor, self.owner.model_browser.hidden_bodies,
+                               high_contrast=high_contrast, hidden_dimming=self._hidden_edge_dimming(),
+                               manage_depth_mask=manage_depth_mask)
+        if not visible:
+            return False
+
+        # show() resets all three widths in logical pixels. VTK consumes
+        # framebuffer pixels, including in inactive panes and hidden lines.
+        viewport = self._viewport_scale.parent() if self._viewport_scale is not None else None
+        ratio = viewport.devicePixelRatioF() if viewport is not None else 1.
+        # A flat GL line can intersect both surfaces at a concave join and
+        # disappear in patches. VTK's tube shader gives just the displayed
+        # edge a rounded depth profile without changing the picker mesh.
+        shaded = DISPLAY_STYLES[mode].faces
+        overlay.line_actor.GetProperty().SetRenderLinesAsTubes(shaded)
+        red, green, blue = overlay.renderer.GetBackground()
+        edge_color = None
+        # A dark environment can be selected in either interface theme.
+        # Keep the existing bright wireframe and high-contrast choices.
+        if shaded and not high_contrast and .2126 * red + .7152 * green + .0722 * blue < .45:
+            palette = viewport.palette() if viewport is not None else QtWidgets.QApplication.palette()
+            ink = min(palette.base().color(), palette.text().color(), key=QtGui.QColor.lightness)
+            edge_color = ink.darker(125).getRgbF()[:3]
+        for line in (overlay.line_actor, overlay.silhouette_actor, overlay.dimmed_actor):
+            prop = line.GetProperty()
+            if ratio > 1.:
+                prop.SetLineWidth(prop.GetLineWidth() * ratio)
+            if edge_color is not None:
+                prop.SetColor(*edge_color)
+        return True
+
     def refresh_model_style(self):
         plotter = self.owner.plotter
         actor = plotter.actors.get('main_part')
@@ -699,10 +773,8 @@ class ViewControls:
                 DISPLAY_STYLES[self.viewport_display.style(key, self.display)].depth_mask
                 for key in scene.secondary)
             self.edge_overlay.configure_depth_mask(actor, any_depth_mask)
-        linework = self.edge_overlay.show(mode, self.owner.action_manager.current_part, actor,
-                                          browser.hidden_bodies, high_contrast=high_contrast,
-                                          hidden_dimming=self._hidden_edge_dimming(),
-                                          manage_depth_mask=not quad)
+        linework = self._show_edges(self.edge_overlay, mode, self.owner.action_manager.current_part, actor,
+                                    high_contrast, manage_depth_mask=not quad)
         apply_viewport_surface_style(actor, mode, linework=linework)
         self._sync_inspection_opacity(actor, primary=True)
         browser.set_appearance_display(style.faces)
@@ -721,6 +793,7 @@ class ViewControls:
         self.owner.plotter.render()
 
     def _sync_environment_commands(self):
+        show_current_icon(self.environment.menu, self.environment.actions.values())
         enabled = self._camera_commands_allowed()
         for action in self.environment.actions.values():
             action.setEnabled(enabled)
@@ -921,9 +994,9 @@ class ViewControls:
             target = tuple(shape.faces()[manager.selected_face_id].center())
         if target is not None:
             self.owner.mouse_navigation.set_orbit_center(target)
-            self.owner.report_status('Orbit center set. Hold Shift and drag with the middle button.')
+            self.owner.report_status(self._tr('Orbit center set. Hold Shift and drag with the middle button.'))
         else:
-            self.owner.report_status('Select a vertex or face to set the orbit center.')
+            self.owner.report_status(self._tr('Select a vertex or face to set the orbit center.'))
 
     def _add_home_commands(self, menu):
         set_home = menu.addMenu('Set Current View as Home')
@@ -944,6 +1017,7 @@ class ViewControls:
         reset.setEnabled(allowed and custom)
 
     def _sync_cube_menu(self):
+        self.cube_menu.setAccessibleName(self._tr('ViewCube commands'))
         self.sync_projection()
         self._sync_home_commands(self.cube_home_options)
         allowed = self._camera_commands_allowed()
@@ -1020,7 +1094,7 @@ class ViewControls:
             self.camera.home_pose = self.camera.snapshot()
             self.camera.home_fit = bool(fit)
             self._sync_home_label()
-            self.owner.report_status('Current camera saved as Home.')
+            self.owner.report_status(self._tr('Current camera saved as Home.'))
 
     def reset_home(self):
         if self._camera_commands_allowed():
@@ -1032,18 +1106,19 @@ class ViewControls:
         menu = self.named_menu
         menu.clear()
         allowed = self._camera_commands_allowed()
-        menu.addAction('New Named View…', self.save_view).setEnabled(allowed)
-        rich = menu.addAction('Save View with Display…', lambda: self.save_view(with_display=True))
+        menu.addAction(self._tr('New Named View…'), self.save_view).setEnabled(allowed)
+        rich = menu.addAction(self._tr('Save View with Display…'), lambda: self.save_view(with_display=True))
         rich.setObjectName('saveNamedDisplayView')
         rich.setEnabled(allowed)
-        menu.addAction('Manage Named Views…', self.manage_views).setEnabled(allowed)
+        menu.addAction(self._tr('Manage Named Views…'), self.manage_views).setEnabled(allowed)
         if self.named:
             menu.addSeparator()
         for name in self.named:
             action = menu.addAction(name.replace('&', '&&'))
+            action.setProperty('shellLiteralText', True)
             action.setEnabled(allowed)
             if 'view_state' in self.named[name]:
-                action.setToolTip('Restores the camera, visual style and document grid.')
+                action.setToolTip(self._tr('Restores the camera, visual style and document grid.'))
             action.triggered.connect(lambda _checked=False, name=name: self.apply_view(name))
 
     def _commit_named(self, draft):
@@ -1082,8 +1157,8 @@ class ViewControls:
         current = self._named_view_context()
         camera = self.camera.snapshot()
         state = self.named_view_display_snapshot() if with_display else None
-        name, ok = owner.panel_inputs.getText(owner.window, 'Save View with Display' if with_display else 'New Named View',
-                                             'View name')
+        title = 'Save View with Display' if with_display else 'New Named View'
+        name, ok = owner.panel_inputs.getText(owner.window, self._tr(title), self._tr('View name'))
         if not ok:
             return False
         if not current() or not self._camera_commands_allowed():
@@ -1091,7 +1166,8 @@ class ViewControls:
         draft = NamedViewDraft(self.named)
         try:
             if existing := draft.matching_name(name):
-                answer = QtWidgets.QMessageBox.question(owner.window, 'Replace view', f'Replace {existing}?',
+                answer = QtWidgets.QMessageBox.question(owner.window, self._tr('Replace view'),
+                    self._tr('Replace {name}?').format(name=existing),
                     QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
                 if answer != QtWidgets.QMessageBox.Yes or not current():
                     return False
@@ -1146,7 +1222,7 @@ class ViewControls:
         if old not in self.named or not self._camera_commands_allowed():
             return False
         owner = self.owner
-        name, ok = owner.panel_inputs.getText(owner.window, 'Rename view', 'View name', text=old)
+        name, ok = owner.panel_inputs.getText(owner.window, self._tr('Rename view'), self._tr('View name'), text=old)
         if not ok:
             return False
         draft = NamedViewDraft(self.named)
@@ -1169,7 +1245,8 @@ class ViewControls:
     def remove_view(self, name):
         if name not in self.named or not self._camera_commands_allowed():
             return False
-        answer = QtWidgets.QMessageBox.question(self.owner.window, 'Delete Named View', f'Delete {name}?',
+        answer = QtWidgets.QMessageBox.question(self.owner.window, self._tr('Delete Named View'),
+            self._tr('Delete {name}?').format(name=name),
             QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
         if answer != QtWidgets.QMessageBox.Yes:
             return False

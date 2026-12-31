@@ -4,8 +4,8 @@ Participants are independent root occurrences with one native world-axis
 rectangular box each in legacy policies. Explicit oriented policies also
 accept rotated rectangular boxes. Modern policies group up to four boxes,
 spheres (sphere policy), or full cylinders (cylinder policy) per component.
-Contacts concern fixed orientations and a single moving component; this is
-not a physics engine or a rotational or general joint solver.
+Contacts concern fixed orientations and one shared translation of the
+moving components. A drag plan captures the already assembled world pose.
 """
 
 from collections import Counter
@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from UI.model.box_translation_contact import _contact_for_slabs, exact_box_bounds
 from UI.model.component_graph import component_projection
 from UI.model.cylinder_translation_contact import ContactCylinder, certified_cylinder, cylinder_contact_entry
+from UI.model.group_translation_contact import PreparedPair, first_contact, oriented_slabs, prepare_pairs
 from UI.model.oriented_box_contact import OrientedBox, oriented_box
 from UI.model.sphere_translation_contact import ContactSphere, sphere_contact_entry
 
@@ -112,14 +113,32 @@ def _contact_primitive(solid, solver):
 
 
 @dataclass(frozen=True)
+class _CarriedBodies:
+    """Certified members of a root and any independently carried child components."""
+    solids: tuple
+
+
+@dataclass(frozen=True)
 class Participant:
     creation: str
     occurrence: str
     name: str
-    bounds: tuple | OrientedBox | BoxGroup | PrimitiveGroup
+    bounds: tuple | OrientedBox | BoxGroup | PrimitiveGroup | _CarriedBodies
 
 
-def _participants(features, results, part, names, *, solver=None):
+def _contact_bounds(bodies, solver):
+    if solver in (PRIMITIVE_GROUP_SOLVER, AXIAL_CYLINDER_SOLVER, BOX_GROUP_SOLVER):
+        if not 1 <= len(bodies) <= MAX_BOX_BODIES:
+            raise ValueError('Contact needs one to four supported primitive solids.')
+        if solver == BOX_GROUP_SOLVER:
+            return BoxGroup(tuple(oriented_box(solid) for solid in bodies))
+        return PrimitiveGroup(tuple(_contact_primitive(solid, solver) for solid in bodies))
+    if len(bodies) != 1:
+        raise ValueError('Contact needs a single rectangular box.')
+    return oriented_box(bodies[0]) if solver == ORIENTED_SOLVER else exact_box_bounds(bodies[0])
+
+
+def _participants(features, results, part, names, *, solver=None, selected=None, moving=None):
     from UI.model.component_placement import _members
 
     if part is None or not callable(getattr(part, 'solids', None)):
@@ -132,26 +151,22 @@ def _participants(features, results, part, names, *, solver=None):
     if len(names) != len(solids):
         return eligible
     for identity, entry in records.items():
+        if selected is not None and identity not in selected:
+            continue
         occurrence, definition = entry.occurrence, entry.definition
         if identity not in originals or occurrence.owner_definition_id is not None or active[definition.identity] != 1:
             continue
         try:
-            owned = _members(features, results, definition.identity, names)
-            if solver in (PRIMITIVE_GROUP_SOLVER, AXIAL_CYLINDER_SOLVER):
-                if not 1 <= len(owned) <= MAX_BOX_BODIES:
-                    continue
-                bounds = PrimitiveGroup(tuple(_contact_primitive(solid, solver) for name, solid in zip(names, solids, strict=True)
-                                              if name in owned))
-            elif solver == BOX_GROUP_SOLVER:
-                if not 1 <= len(owned) <= MAX_BOX_BODIES:
-                    continue
-                bounds = BoxGroup(tuple(oriented_box(solid) for name, solid in zip(names, solids, strict=True)
-                                        if name in owned))
+            if moving is not None and identity in moving:
+                # Apply the policy's body limit to each independent placement,
+                # then let explicitly carried children share the root's sets.
+                groups = (_contact_bounds(tuple(solids[i] for i in indices), solver)
+                          for indices in moving[identity].values())
+                bounds = _CarriedBodies(tuple(body for group in groups for body in _bounds_members(group)))
             else:
-                if len(owned) != 1:
-                    continue
-                solid = solids[names.index(next(iter(owned)))]
-                bounds = oriented_box(solid) if solver == ORIENTED_SOLVER else exact_box_bounds(solid)
+                owned = _members(features, results, definition.identity, names, records=records)
+                bodies = tuple(solid for name, solid in zip(names, solids, strict=True) if name in owned)
+                bounds = _contact_bounds(bodies, solver)
         except ValueError:
             continue
         eligible[identity] = Participant(identity, occurrence.identity, definition.name, bounds)
@@ -185,43 +200,15 @@ class ContactMotion:
     blocker: str | None = None
 
 
-def _dot(u, v):
-    return sum(a*b for a, b in zip(u, v, strict=True))
-
-
-def _cross(u, v):
-    return (u[1]*v[2] - u[2]*v[1], u[2]*v[0] - u[0]*v[2], u[0]*v[1] - u[1]*v[0])
-
-
-def _oriented_slabs(first, second, offset):
-    # Fixed orientations reduce continuous separating-axis checks to open
-    # intervals in time. Evaluate on the certified box frame, never its AABB.
-    # Use all six face normals and nine edge cross products. Scaling a
-    # nonzero axis is unnecessary; rational arithmetic handles tiny crosses.
-    first_axes, second_axes = (tuple(tuple(map(Fraction, axis)) for axis in box.axes)
-                               for box in (first, second))
-    normals = tuple(_cross(frame[(i + 1) % 3], frame[(i + 2) % 3])
-                    for frame in (first_axes, second_axes) for i in range(3))
-    axes = (*normals, *(_cross(a, b) for a in first_axes for b in second_axes))
-    center_delta = tuple(Fraction(b) - Fraction(a)
-                         for a, b in zip(first.center, second.center, strict=True))
-    spans = (*map(Fraction, first.half_lengths), *map(Fraction, second.half_lengths))
-    supports = first_axes + second_axes
-    for axis in axes:
-        if not any(axis):
-            continue
-        radius = sum(span * abs(_dot(axis, support)) for support, span in zip(supports, spans, strict=True))
-        center = _dot(axis, center_delta)
-        yield center - radius, center + radius, _dot(axis, offset)
-
-
 def _bounds_members(bounds):
-    return bounds.solids if isinstance(bounds, PrimitiveGroup) else bounds.boxes if isinstance(bounds, BoxGroup) else (bounds,)
+    if isinstance(bounds, (PrimitiveGroup, _CarriedBodies)):
+        return bounds.solids
+    return bounds.boxes if isinstance(bounds, BoxGroup) else (bounds,)
 
 
 def _translation_slabs(moving, obstacle, offset):
     if isinstance(moving, OrientedBox) and isinstance(obstacle, OrientedBox):
-        return _oriented_slabs(moving, obstacle, offset)
+        return oriented_slabs(moving, obstacle, offset)
     if isinstance(moving, OrientedBox) or isinstance(obstacle, OrientedBox):
         raise ValueError('Contact participants must use the same box solver.')
     lows, highs = moving
@@ -230,11 +217,22 @@ def _translation_slabs(moving, obstacle, offset):
             for a0, a1, f0, f1, speed in zip(lows, highs, fixed_lows, fixed_highs, offset, strict=True))
 
 
-def solve_contact_motion(moving, stationary, displacement):
+def _contact_offset(displacement):
     if (not isinstance(displacement, (tuple, list)) or len(displacement) != 3
             or any(type(v) not in (int, float) or not -1.e6 <= v <= 1.e6 for v in displacement)):
         raise ValueError('Enter a finite translation in the supported range.')
-    offset = tuple(float(v) for v in displacement)
+    return tuple(float(v) for v in displacement)
+
+
+def _stopped_motion(offset, length, nearest, blocker):
+    if nearest is None:
+        return ContactMotion(offset)
+    scale = max(0., nextafter(float(nearest), 0.) - CLEARANCE_MM / length)
+    return ContactMotion(tuple(v * scale for v in offset), blocker)
+
+
+def solve_contact_motion(moving, stationary, displacement):
+    offset = _contact_offset(displacement)
     length = hypot(*offset)
     if not length:
         return ContactMotion(offset)
@@ -259,10 +257,7 @@ def solve_contact_motion(moving, stationary, displacement):
                 raise ValueError('Contact motion is unavailable because the components already overlap.')
             if entry is not None and (nearest is None or (entry, obstacle.creation) < (nearest, blocked_by.creation)):
                 nearest, blocked_by = entry, obstacle
-    if nearest is None:
-        return ContactMotion(offset)
-    scale = max(0., nextafter(float(nearest), 0.) - CLEARANCE_MM / length)
-    return ContactMotion(tuple(v * scale for v in offset), blocked_by.name)
+    return _stopped_motion(offset, length, nearest, blocked_by.name if blocked_by else None)
 
 
 @dataclass(frozen=True)
@@ -310,3 +305,79 @@ def contact_plan(features, results, part, names, creation_id):
                          if primitives else 'A contact-set component is missing or is no longer a single rectangular box.'
                          if oriented else 'A contact-set component is missing or is no longer a single world-axis box.')
     return ContactPlan(witness, moving, tuple(participants[key] for key in others))
+
+
+@dataclass(frozen=True)
+class GroupContactPlan:
+    witness: str
+    pairs: tuple[PreparedPair, ...]
+
+    def resolve(self, offset):
+        offset = _contact_offset(offset)
+        length = hypot(*offset)
+        if not length:
+            return ContactMotion(offset)
+        nearest, blocker = first_contact(self.pairs, offset)
+        return _stopped_motion(offset, length, nearest, blocker)
+
+
+def _moving_roots(features, results, names, indices):
+    from UI.model.component_ground import active_grounds
+
+    # Contact sets name root creations. A Rigid Group may explicitly carry
+    # ungrounded descendants, so the drag's actual body indices decide which
+    # bodies to sweep, even when an intermediate component is empty.
+    records, owners = component_projection(SimpleNamespace(features=features, results=results))
+    grounds = active_grounds(features, results)
+    roots, carriers = {}, {}
+    for key, record in records.items():
+        parent = record.occurrence.owner_definition_id
+        definition = record.definition.identity
+        roots[definition] = key if parent is None else roots.get(parent)
+        carriers[definition] = carriers.get(parent, key) if key in grounds else key
+    moving = {}
+    for index in indices:
+        definition = owners.get(names[index])
+        root = roots.get(definition)
+        if root is None:
+            raise ValueError('A moving contact body has no active root component.')
+        moving.setdefault(root, {}).setdefault(carriers[definition], []).append(index)
+    return moving
+
+
+def group_contact_plan(features, results, part, names, moving_indices) -> GroupContactPlan | None:
+    """Prepare external swept pairs from the current, already assembled pose."""
+    witness, settings = active_contact_settings(features, results)
+    if settings.mode == 'off':
+        return None
+    indices = tuple(moving_indices)
+    if not indices:
+        return None
+    if (any(type(i) is not int or not 0 <= i < len(names) for i in indices)
+            or len(set(indices)) != len(indices) or not all(names) or len(set(names)) != len(names)):
+        raise ValueError('Contact needs distinct moving bodies with unique identities.')
+    moving = _moving_roots(features, results, names, sorted(indices))
+    selected = None
+    if settings.mode == 'sets':
+        # Membership is pairwise. A set for one member must never make
+        # another member of the rigid group collide with the same obstacle.
+        pairs = {(a, b) for row in settings.sets for a in row.components if a in moving
+                 for b in row.components if b not in moving}
+        if not pairs:
+            return None
+        selected = {key for pair in pairs for key in pair}
+    participants = _participants(features, results, part, names, solver=settings.solver,
+                                 selected=selected, moving=moving)
+    if settings.mode == 'all':
+        if moving.keys() - participants.keys():
+            raise ValueError('All Eligible Contacts needs supported bodies in each moving component.')
+        if len(participants) > MAX_ALL_MEMBERS:
+            raise ValueError('All Eligible Contacts is limited to 24 certified components.')
+        pairs = product(moving, participants.keys() - moving.keys())
+    elif selected - participants.keys():
+        raise ValueError('A contact-set component is missing or no longer supports this contact policy.')
+    prepared = prepare_pairs((first, second, b, participants[b].name)
+                             for a, b in sorted(pairs)
+                             for first, second in product(_bounds_members(participants[a].bounds),
+                                                          _bounds_members(participants[b].bounds)))
+    return GroupContactPlan(witness, prepared) if prepared else None

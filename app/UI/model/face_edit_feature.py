@@ -1,4 +1,7 @@
 """Resolve reviewed Delete Face (Heal) and Replace Face source entities."""
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 import build123d as cad
 
 from UI.model.coordinated_face_replacement import (
@@ -6,7 +9,7 @@ from UI.model.coordinated_face_replacement import (
 )
 from UI.model.delete_face_heal import DELETE_FACE_HEAL_KIND, MAX_HEAL_FACES, delete_face_heal
 from UI.model.dual_prismatic_caps import DUAL_CAP_REPLACEMENT, replace_both_prismatic_caps
-from UI.model.geometry_references import resolve_reference
+from UI.model.geometry_references import GeometryReferenceBatch, resolve_reference
 from UI.model.heal_blind_pockets import HEAL_BLIND_POCKETS, HEAL_CURVED_MOUTHS, heal_blind_pockets
 from UI.model.heal_native_through import HEAL_NATIVE_THROUGH, HEAL_CURVED_THROUGH, heal_native_through_passages
 from UI.model.heal_partitioned_mouth import HEAL_PARTITIONED_MOUTHS,heal_partitioned_blind_mouths
@@ -41,7 +44,7 @@ from UI.model.replace_round_support import SPHERICAL_BAND_TRANSITION,spherical_b
 from UI.model.round_surface_support import ANALYTIC_REPLACEMENT, ROUND_SUPPORT_TYPES
 from UI.model.surface_body import SurfaceBody
 from UI.model.tilted_prismatic_cap import TILTED_CAP_REPLACEMENT, replace_tilted_prismatic_cap
-from UI.model.transforms import body_index_for_face
+from UI.model.transforms import bodies_for_faces, body_index_for_face
 from UI.model.offset_tapered_passages import (
     TAPERED_PASSAGE_REPLACEMENT, TAPERED_PASSAGE_STOCK_MOVE, TAPERED_PASSAGE_WALL_REPLACEMENT,
     replace_caps_with_tapered_passages,
@@ -58,13 +61,29 @@ def _pinned_face(ref, source_id):
             and ref.get('track_survivors') is False)
 
 
+_active_lookup = ContextVar('face_edit_lookup', default=None)
+
+
+@contextmanager
+def face_target_scope(lookup):
+    """Creation, rebuild and body lineage resolve against one immutable input."""
+    token = _active_lookup.set(lookup)
+    try:
+        yield
+    finally:
+        _active_lookup.reset(token)
+
+
 def resolve_face_targets(record, source, source_id, names, *, pinned=False):
     if (source is None or not hasattr(source, 'solids') or not isinstance(record, list) or not record
             or any(not isinstance(ref, dict) or ref.get('kind') != 'face' for ref in record)):
         raise ValueError('Select one or more exact solid face references.')
     if pinned and any(not _pinned_face(ref, source_id) for ref in record):
         raise ValueError('This operation requires pinned body-local face references.')
-    indices = [resolve_reference(ref, source, source_id, body_names=names) for ref in record]
+    lookup = _active_lookup.get()
+    if lookup is None or lookup.shape is not source:
+        lookup = GeometryReferenceBatch(source)
+    indices = [resolve_reference(ref, source, source_id, body_names=names, _lookup=lookup) for ref in record]
     if len(set(indices)) != len(indices):
         raise ValueError('The same target face was selected more than once.')
     return indices
@@ -418,7 +437,7 @@ def _move_end_plane_records(source, source_id, names, records, owners, number, *
 
 def rebuild_face_edit(kind, parameters, source, source_id, names, results, number=float):
     indices = all_face_targets(kind, parameters, source, source_id, names)
-    owners = {body_index_for_face(source, i) for i in indices}
+    owners = bodies_for_faces(source, indices)
     if not owners or None in owners:
         raise ValueError('Each selected face must belong to one unambiguous solid.')
     owners = tuple(sorted(owners))

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from PIL import Image
-from PySide6 import QtWidgets
+from PySide6 import QtCore, QtWidgets
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'app'))
@@ -22,11 +22,17 @@ class AppIconTests(unittest.TestCase):
         icon = application_icon()
         for size in ICON_SIZES:
             with self.subTest(size=size):
-                image = icon.pixmap(size, size).toImage()
+                # Inspect each physical frame independently of the test monitor.
+                image = icon.pixmap(QtCore.QSize(size, size), 1.0).toImage()
                 self.assertEqual(image.width(), size)
                 self.assertEqual(image.height(), size)
                 self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
                 self.assertEqual(image.pixelColor(size // 2, size // 2).alpha(), 255)
+        for scale in (1., 1.25, 1.5, 2.):
+            with self.subTest(scale=scale):
+                pixmap = icon.pixmap(QtCore.QSize(16, 16), scale)
+                self.assertEqual(pixmap.width(), round(16 * scale))
+                self.assertEqual(pixmap.deviceIndependentSize(), QtCore.QSizeF(16, 16))
 
     def test_packaging_script_generates_every_ico_resolution(self):
         with tempfile.TemporaryDirectory() as directory:
