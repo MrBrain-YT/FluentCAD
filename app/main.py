@@ -94,7 +94,19 @@ def export_snapshot(source, destination):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) == 3 and sys.argv[1] == '--heal-body':
+    if sys.argv[1:] == ['--geometry-worker']:
+        from UI.model.geometry_worker import serve
+        serve()
+    elif sys.argv[1:] == ['--step-source']:
+        from UI.model.step_source import stage_source
+        stage_source()
+    elif sys.argv[1:] == ['--step-stream']:
+        from UI.model.step_stream import stage_stream
+        stage_stream()
+    elif sys.argv[1:] == ['--step-visibility']:
+        from UI.model.step_visibility import measure_step
+        measure_step()
+    elif len(sys.argv) == 3 and sys.argv[1] == '--heal-body':
         from UI.model.heal_worker import run_worker
         raise SystemExit(run_worker(sys.argv[2]))
     elif sys.argv[1:] == ['--smoke-test']:

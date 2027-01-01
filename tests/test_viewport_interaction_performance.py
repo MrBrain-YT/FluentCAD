@@ -10,6 +10,7 @@ from unittest.mock import Mock
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
+import build123d as cad
 import numpy as np
 import pyvista as pv
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -17,7 +18,7 @@ import vtk
 
 from UI.main.mouse_navigation import MouseNavigation
 from UI.model.ActionManager import ActionManager
-from UI.model.edge_selection import ScreenEdgeCache
+from UI.model.edge_selection import ScreenEdgeCache, nearest_screen_polyline
 
 
 class ViewportInteractionPerformanceTests(unittest.TestCase):
@@ -158,9 +159,8 @@ class ViewportInteractionPerformanceTests(unittest.TestCase):
                         # Do not let the next test pump an unrelated frame.
                         nav._frame_timer.stop()
                         nav.viewport.render.assert_not_called()
-                    if name != 'zoom' or not parallel:
-                        self.assertGreater(old_fits.fits, 1)
-                        self.assertEqual(new_fits.fits, 1)
+                    self.assertGreater(old_fits.fits, 1)
+                    self.assertEqual(new_fits.fits, 1)
                     for method in ('GetPosition', 'GetFocalPoint', 'GetViewUp',
                                    'GetParallelScale', 'GetClippingRange'):
                         np.testing.assert_allclose(getattr(after.camera, method)(),
@@ -201,6 +201,55 @@ class ViewportInteractionPerformanceTests(unittest.TestCase):
         for edge in (1, 2):
             cache.project(view.renderer, edge, points)
         self.assertEqual(list(cache._samples), [1, 2])
+
+    def test_batch_edge_projection_matches_vtk_in_split_and_perspective_views(self):
+        view = self.viewport()
+        view.ren_win.SetSize(721, 513)
+        renderer = view.renderer
+        view.camera.SetWindowCenter(.13, -.09)
+        points = np.random.default_rng(42).normal(size=(127, 3))
+        cache, part = ScreenEdgeCache(), object()
+        for parallel in (True, False):
+            view.camera.SetParallelProjection(parallel)
+            for viewport in ((0., 0., 1., 1.), (.5, .5, 1., 1.)):
+                renderer.SetViewport(*viewport)
+                cache.prepare(renderer, part)
+                projected = cache.project(renderer, 0, points)
+                expected = []
+                for point in points:
+                    renderer.SetWorldPoint(*point, 1.)
+                    renderer.WorldToDisplay()
+                    expected.append(renderer.GetDisplayPoint()[:2])
+                np.testing.assert_allclose(projected, expected, rtol=0., atol=1e-8)
+
+    def test_constant_speed_edges_keep_arc_length_sampling_and_orientation(self):
+        manager = ActionManager(None)
+        arc = cad.Edge.make_circle(3., start_angle=28., end_angle=231.)
+        manager._body_edges = [cad.Edge.make_line((1., 2., 3.), (0., -5., 8.)),
+                               cad.Edge.make_circle(8.), arc, arc.reversed(),
+                               cad.Edge.make_ellipse(5., 3.)]
+        manager._edge_samples = {}
+        for i, edge in enumerate(manager._body_edges):
+            points = manager._edge_points(i)
+            expected = [tuple(edge.position_at(t)) for t in np.linspace(0, 1, len(points))]
+            np.testing.assert_allclose(points, expected, rtol=0., atol=1e-9)
+            self.assertIs(points, manager._edge_points(i))
+
+    def test_face_vertex_cache_keeps_world_coordinates_after_transform(self):
+        manager = ActionManager(None)
+        manager.current_part = cad.Pos(18., 5., -4.) * cad.Rot(20., 45., 0.) * cad.Box(7., 8., 4.)
+        for i, face in enumerate(manager.current_part.faces()):
+            _, points = manager._body_face_geometry(i)
+            np.testing.assert_allclose(points, [tuple(v.center()) for v in face.vertices()], atol=1e-10)
+
+    def test_many_edge_distances_keep_distinct_rails_and_do_not_join_gaps(self):
+        lines = [(7, [(-6., 0.), (-6., 5.), (-6., 10.)]), (8, [(6., 10.), (6., 0.)]),
+                 (9, [(2., np.nan), (0., 0.)]), (10, [(20., 0.), (20., 0.)])]
+        self.assertIsNone(nearest_screen_polyline(lines, (0., 10.), 4.))
+        self.assertIsNone(nearest_screen_polyline(lines, (0., 5.), 8., allow_face=True))
+        self.assertEqual(nearest_screen_polyline(lines, (0., 5.), 8.), 7)
+        self.assertEqual(nearest_screen_polyline(lines, (-4., 5.), 8., allow_face=True), 7)
+        self.assertEqual(nearest_screen_polyline(lines, (20., 0.), 1.), 10)
 
     def test_sketch_grid_reuses_actor_and_skips_identical_extent(self):
         manager = ActionManager(None)

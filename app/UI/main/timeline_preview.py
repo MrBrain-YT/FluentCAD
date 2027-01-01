@@ -53,16 +53,18 @@ class TimelinePreview:
             self.meshes.refresh_component_frames(self.graph, hidden_owners=self.hidden_mesh_owners(), end=row)
         self.show_solid(self.graph.solid_id_at(row))
 
-    def show_solid(self, solid_id, *, pickable=False, mesh_filter=None):
+    def show_solid(self, solid_id, *, pickable=False, mesh_filter=None, prepared_mesh=None):
         if solid_id != self.solid_id:
-            mesh = b123d_to_pro_mesh(self.graph.results[solid_id]) if solid_id is not None else None
+            mesh = prepared_mesh
+            if mesh is None and solid_id is not None:
+                mesh = b123d_to_pro_mesh(self.graph.results[solid_id])
             if self.actor is not None:
                 self.plotter.remove_actor(self.actor, render=False)
                 self.actor = None
             if mesh is not None and mesh_filter is not None:
                 mesh = mesh_filter(mesh)
             if mesh is not None and mesh.n_cells:
-                self.actor = self.plotter.add_mesh(mesh, color='#d1d8e2', smooth_shading=True,
+                self.actor = self.plotter.add_mesh(mesh, color='#d1d8e2', smooth_shading=True, split_sharp_edges=False,
                                                    pickable=pickable, reset_camera=False, render=False)
             self.solid_id = solid_id
         self.plotter.reset_camera_clipping_range()

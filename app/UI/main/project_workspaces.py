@@ -1,4 +1,5 @@
 """The fixed Example workspace and safe filesystem operations on .fcad projects."""
+import os
 from pathlib import Path
 import re
 import sys
@@ -92,10 +93,17 @@ def rename_project_file(path, name):
     target = source.with_name(project_filename(name))
     if target.name == source.name:
         return source
-    if not QtCore.QFile.rename(str(source), str(target)):
+    # Automatic history follows the file ID. Avoid Qt's copy-and-delete
+    # fallback on Windows, where native rename also refuses to overwrite.
+    try:
+        if os.name == 'nt':
+            os.rename(source, target)
+        elif not QtCore.QFile.rename(str(source), str(target)):
+            raise OSError
+    except OSError as exc:
         if target.exists():
-            raise FileExistsError('A project with that name already exists.')
-        raise OSError('The project could not be renamed.')
+            raise FileExistsError('A project with that name already exists.') from exc
+        raise OSError('The project could not be renamed.') from exc
     return target
 
 

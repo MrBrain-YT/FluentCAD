@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from UI.model.feature_graph import Feature, FeatureGraph
+from UI.model.local_versions import list_versions, read_version
 from UI.model.named_project_versions import (
     list_named_versions, load_named_version, project_revision, promote_named_version, save_named_version,
 )
@@ -64,6 +65,7 @@ class LocalNamedVersionsTest(unittest.TestCase):
     def test_promote_backs_up_current_and_preserves_the_selected_version(self):
         with TemporaryDirectory() as directory:
             path = Path(directory).resolve() / 'Design.fcad'
+            self.enterContext(patch('UI.model.local_versions._root', return_value=path.parent / 'history'))
             old = write_box(path, 2.)
             selected_path = save_named_version(path, 'First', project_revision(path))
             saved_bytes = selected_path.read_bytes()
@@ -84,4 +86,7 @@ class LocalNamedVersionsTest(unittest.TestCase):
             self.assertEqual(path.read_bytes(), saved_bytes)
             self.assertEqual(selected_path.read_bytes(), saved_bytes)
             self.assertEqual(backup.read_bytes(), latest_bytes)
+            current, previous = list_versions(path)
+            self.assertEqual(current.number, 2)
+            self.assertEqual(read_version(path, previous), latest_bytes)
             self.assertFalse(list(path.parent.glob('.stage-promote-*.tmp')))

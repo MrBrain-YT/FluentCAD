@@ -40,7 +40,7 @@ class NativeArchiveWireTest(TestCase):
     def setUp(self):
         self.cancel = Event()
         self.account = object()
-        self.decode = self.enterContext(patch.object(fusion_documents, '_archive', return_value=(('gear',), False)))
+        self.decode = self.enterContext(patch.object(fusion_documents, '_archive', return_value=(('gear',), False, ())))
         self.ticket = response({'status': 'complete', 'url': SIGNED, 'size': len(ARCHIVE)})
 
     def open_design(self, *replies):
@@ -69,7 +69,7 @@ class NativeArchiveWireTest(TestCase):
         self.assertEqual(self.wire.call_args_list[3].args, ('GET', BASE + '/jobs/build'))
         self.assertEqual(self.wire.call_args_list[4].args, ('GET', API +
                          '/oss/v2/buckets/bucket/objects/gear%20GT2%20ID5.f3d/signeds3download'))
-        self.decode.assert_called_once_with(LEAF, '.f3d', self.cancel)
+        self.decode.assert_called_once_with(LEAF, '.f3d', self.cancel, None)
 
     def test_finished_job_with_signed_cdn_link_and_wrapped_f3d(self):
         job = response({'data': [{'type': 'jobs', 'id': 'build', 'attributes': {'status': 'finished'}}]})
@@ -85,7 +85,7 @@ class NativeArchiveWireTest(TestCase):
         }]})
         with patch.object(self.cancel, 'wait', return_value=False):
             self.open_design(job, redirect, ready, response(ARCHIVE))
-        self.decode.assert_called_once_with(ARCHIVE, '.f3z', self.cancel)
+        self.decode.assert_called_once_with(ARCHIVE, '.f3z', self.cancel, None)
         self.assertEqual(self.wire.call_args.args, ('GET', url))
         self.assertNotIn('Authorization', self.wire.call_args.kwargs['headers'])
         self.assertFalse(self.wire.call_args.kwargs['allow_redirects'])
@@ -124,7 +124,7 @@ class NativeArchiveWireTest(TestCase):
         self.assertEqual(ticket.kwargs['headers']['Authorization'], 'Bearer offline')
         self.assertEqual(storage.args, ('GET', SIGNED))
         self.assertNotIn('authorization', {key.lower() for key in storage.kwargs['headers']})
-        self.decode.assert_called_once_with(ARCHIVE, '.f3z', self.cancel)
+        self.decode.assert_called_once_with(ARCHIVE, '.f3z', self.cancel, None)
         self.assertEqual(opened.snapshot, ('gear',))
         self.assertEqual(opened.link, fusion_documents.CloudFile(P, F, DESIGN.id, 'Gear.fcad', None, self.account))
 

@@ -8,6 +8,8 @@ import pyvista as pv
 import numpy as np
 import build123d as cad_core
 import vtk
+from OCP.BRep import BRep_Tool
+from OCP.TopoDS import TopoDS
 
 from utils.utils import Picking
 from UI.model.modeling_orientation import DEFAULT_MODELING_ORIENTATION, view_isometric
@@ -15,7 +17,7 @@ from UI.model.seed_boundary import SeedBoundaryIncidenceCache
 from UI.model.volume_boundary import VolumeBoundaryBounds
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.cad_face_cells import CADFaceCache
-from UI.model.cad_pick_locator import CADPickLocators
+from UI.model.cad_pick_locator import CADPickLocators, DENSE_CELLS
 from UI.main.body_coloring import BodyTopology
 from UI.model.body_appearance import DEFAULT_BODY_COLOR
 from utils.utils import is_contour_closed_by_angles
@@ -30,8 +32,9 @@ from UI.model.tools.Ellipse import Ellipse
 from UI.model.tools.StraightShape import StraightShape
 from UI.model.tools.Spline import Spline
 from UI.model.profiles import build_profiles, indexed_sketch_edges, sketch_edges, split_edges
-from UI.model.solid_operations import build_extrusion, build_revolution, build_primitive
-from UI.model.operation_geometry import extrusion_target, revolution_axis, revolution_limit
+from UI.model.solid_operations import build_revolution, build_primitive
+from UI.model.operation_geometry import revolution_axis, revolution_limit
+from UI.model.extrusion_builder import ExtrusionBuilder
 from UI.model.geometry_references import make_reference, resolve_reference
 from UI.model.sketch_origin_support import ORIGIN_NORMALS, origin_support_parameters
 from UI.model.sketch_projection_curves import projectable_sketch_curves
@@ -59,7 +62,7 @@ HOVER_COLOR = '#a0d7ff'
 ORIGIN_PLANE_SIZE = .6
 ORIGIN_PLANE_GAP = .075
 
-class ActionManager(SketchEditHistory):
+class ActionManager(SketchEditHistory, ExtrusionBuilder):
     
     def __init__(self, plotter):
         self.plotter:Union[QtInteractor, pv.Plotter] = plotter
@@ -217,6 +220,7 @@ class ActionManager(SketchEditHistory):
         self._seed_boundary_cache = SeedBoundaryIncidenceCache()
         self._volume_boundary_bounds = VolumeBoundaryBounds()
         self._canonical_body_mesh = None
+        self._display_stamp = None
         self.hover_target = None
         self.hover_actor = None
         self.paint_preview_actors = []
@@ -391,7 +395,7 @@ class ActionManager(SketchEditHistory):
         for actor in actors:
             picker.AddPickList(actor)
         x, y = self.plotter.iren.get_event_position()
-        picker.Pick(x, y, 0, self.plotter.renderer)
+        self._hover_locators.pick(picker, (x, y), self.plotter.renderer, actors)
         return picker if picker.GetCellId() >= 0 else None
 
     def _look_at_plane(self, key):
@@ -451,10 +455,11 @@ class ActionManager(SketchEditHistory):
         picker = vtk.vtkCellPicker()
         picker.SetTolerance(.004)
         picker.PickFromListOn()
-        for actor in (*planes, *profiles, body):
-            if actor is not None and actor.GetVisibility() and actor.GetPickable():
-                picker.AddPickList(actor)
-        if not picker.Pick(*pixel, 0, self.plotter.renderer):
+        targets = [actor for actor in (*planes, *profiles, body)
+                   if actor is not None and actor.GetVisibility() and actor.GetPickable()]
+        for actor in targets:
+            picker.AddPickList(actor)
+        if not self._hover_locators.pick(picker, pixel, self.plotter.renderer, targets):
             return None
         actor = picker.GetActor()
         if actor in planes:
@@ -757,52 +762,45 @@ class ActionManager(SketchEditHistory):
     def get_current_sketch_data(self):
         return self.sketchs_data.get(self.activated_sketch_id)
 
-    def _get_face_under_mouse(self, actor=None):
-        # Исправляем координаты для 4K мониторов и масштабирования Windows
-        # (Важно: берем координаты напрямую из интеркатора)
-        x, y = self.plotter.iren.get_event_position()
-        
-        # Обновляем "белый список" объектов для поиска
-        main_actor = self.plotter.actors.get("main_part") if actor is None else actor
-        if not main_actor: return -1, None
-        
-        self.cell_picker.InitializePickList()
-        self.cell_picker.AddPickList(main_actor) # Ищем ТОЛЬКО в этой детали
-        
-        # Выполняем поиск
-        self.cell_picker.Pick(x, y, 0, self.plotter.renderer)
-        
-        cell_id = self.cell_picker.GetCellId()
-        
-        # Если не попали
+    def _pick_body_face(self, actor, picker):
+        pixel = self.plotter.iren.get_event_position()
+        renderer = self.plotter.renderer
+        picker.InitializePickList()
+        picker.AddPickList(actor)
+        self._hover_locators.pick(picker, pixel, renderer, (actor,))
+        cell_id = picker.GetCellId()
         if cell_id < 0 or (self.section_obscures_pick is not None and self.section_obscures_pick(
-                self.plotter.renderer, (x, y), self.cell_picker.GetPickPosition())):
+                renderer, pixel, picker.GetPickPosition())):
             return -1, None
-
-        # Получаем данные
-        mesh = main_actor.GetMapper().GetInput()
+        mesh = actor.GetMapper().GetInput()
         face_arr = mesh.GetCellData().GetArray("face_id")
-        if not face_arr: return -1, None
-
+        if not face_arr or cell_id >= face_arr.GetNumberOfTuples():
+            return -1, None
         return face_arr.GetValue(cell_id), mesh
 
-    def _face_for_hover(self, actor):
-        """Fast exact interior face classification for single-face CAD meshes.
+    def _get_face_under_mouse(self, actor=None):
+        actor = self.plotter.actors.get('main_part') if actor is None else actor
+        return self._pick_body_face(actor, self.cell_picker) if actor is not None else (-1, None)
 
-        Do not use the accelerated triangle ID or point for a modeling action.
-        On other geometry, a miss, or while clipped, keep the tolerant picker.
-        """
+    def _face_for_hover(self, actor):
+        """Never reuse the hover picker's point or triangle for a modeling action."""
         if actor is not None and actor.GetVisibility() and actor.GetPickable():
             mapper = actor.GetMapper()
             mesh = mapper.GetInputDataObject(0, 0)
             renderer = self.plotter.renderer
             point = self.plotter.iren.get_event_position()
+            if isinstance(mesh, vtk.vtkPolyData) and mesh.GetNumberOfCells() >= DENSE_CELLS:
+                # The full tolerant pick is indexed, including misses. A second
+                # linear search here would block the following pan/zoom event.
+                self._hover_cell_picker.SetTolerance(self.cell_picker.GetTolerance())
+                return self._pick_body_face(actor, self._hover_cell_picker)[0]
             if isinstance(mesh, vtk.vtkPolyData) and not mapper.GetNumberOfClippingPlanes() and renderer.IsInViewport(*point):
                 if (mesh.GetNumberOfCells() >= self._hover_locators.minimum_cells and
                         self._face_cache.has_single_face(mesh)):
                     locator = self._hover_locators.locator(mesh)
                     if locator is not None:
                         picker = self._hover_cell_picker
+                        picker.SetTolerance(0.)
                         picker.InitializePickList()
                         picker.AddPickList(actor)
                         picker.RemoveAllLocators()
@@ -1259,7 +1257,7 @@ class ActionManager(SketchEditHistory):
         elif kind in ('face', 'body'):
             if force or value not in self.selected_face_ids:
                 ids = self._solid_face_indices(value) if kind == 'body' else {value}
-                return self._highlight_geometry(self._face_mesh(ids), HOVER_COLOR, opacity=.75)
+                return self._highlight_geometry(self._face_mesh(ids, geometry_only=True), HOVER_COLOR, opacity=.75)
         elif kind == 'edge':
             if force or value not in self.selected_edge_indices:
                 return self._highlight_geometry(self._edge_mesh(value), HOVER_COLOR, width=4)
@@ -1387,10 +1385,10 @@ class ActionManager(SketchEditHistory):
         mesh = self._canonical_body_mesh
         return self._face_cache.extract(mesh, face_ids) if mesh is not None else None
 
-    def _face_mesh(self, face_ids, actor=None):
+    def _face_mesh(self, face_ids, actor=None, *, geometry_only=False):
         actor = self.plotter.actors['main_part'] if actor is None else actor
         mesh = actor.mapper.dataset
-        return self._face_cache.extract(mesh, face_ids)
+        return self._face_cache.extract(mesh, face_ids, geometry_only=geometry_only and mesh.n_cells >= DENSE_CELLS)
 
     def _highlight_selected_faces(self, face_id=-1, render=True):
         self.selected_face_id = face_id if face_id in self.selected_face_ids else next(iter(self.selected_face_ids), -1)
@@ -1884,17 +1882,30 @@ class ActionManager(SketchEditHistory):
         self._cache_body_topology()
         if face_index not in self._face_geometry:
             face = self._body_faces[face_index]
+            # Use the located OCCT points directly. On a board with hundreds
+            # of holes there is no need to construct a Vertex per endpoint.
             self._face_geometry[face_index] = (
                 tuple(self._edge_ids[edge] for edge in face.edges() if edge in self._edge_ids),
-                tuple(tuple(vertex.center()) for vertex in face.vertices()),
+                tuple(BRep_Tool.Pnt_s(TopoDS.Vertex_s(v)).Coord() for v in face.entities('Vertex')),
             )
         return self._face_geometry[face_index]
 
     def _edge_points(self, index):
         if index not in self._edge_samples:
             edge = self._body_edges[index]
-            count = 2 if edge.geom_type == cad_core.GeomType.LINE else max(65, min(257, int(edge.length * 8) + 2))
-            self._edge_samples[index] = np.asarray([tuple(edge.position_at(t)) for t in np.linspace(0, 1, count)])
+            kind = edge.geom_type
+            count = 2 if kind == cad_core.GeomType.LINE else max(65, min(257, int(edge.length * 8) + 2))
+            if kind in (cad_core.GeomType.LINE, cad_core.GeomType.CIRCLE):
+                # These curves have constant speed. Reuse one adaptor instead
+                # of solving for arc length again at every sample of every hole.
+                curve = edge.geom_adaptor()
+                first, last = curve.FirstParameter(), curve.LastParameter()
+                if not edge.is_forward:
+                    first, last = last, first
+                points = [curve.Value(float(t)).Coord() for t in np.linspace(first, last, count)]
+            else:
+                points = [tuple(edge.position_at(t)) for t in np.linspace(0, 1, count)]
+            self._edge_samples[index] = np.asarray(points)
         return self._edge_samples[index]
 
     def _edge_mesh(self, index):
@@ -4733,7 +4744,7 @@ class ActionManager(SketchEditHistory):
         if not indices:
             self.clear_temporary_face_profile()
             return True
-        faces = list(self.current_part.faces())
+        faces = self._body_faces if self._pick_part is self.current_part else list(self.current_part.faces())
         if any(not 0 <= index < len(faces) or faces[index].geom_type != cad_core.GeomType.PLANE for index in indices):
             raise ValueError('Select planar faces for extrusion.')
         first = faces[indices[0]]
@@ -4788,9 +4799,6 @@ class ActionManager(SketchEditHistory):
         if self.selected_profile_index not in self.selected_profile_indices:
             return (self.selected_profile_index,)
         return tuple(self.selected_profile_indices)
-
-    def profile_operation_base(self):
-        return self.parametric_graph.latest_solid_id if self.parametric_graph is not None else None
 
     def operation_geometry_selection(self, kind, index, *, anchor=None):
         graph = self.parametric_graph
@@ -4963,92 +4971,6 @@ class ActionManager(SketchEditHistory):
                         continue
         return candidates[0] if len(candidates) == 1 else None
 
-    def extrusion_profile_normal(self, index):
-        profile = self.profiles[index]
-        if profile.get('temporary') or profile.get('direct_face'):
-            return np.array(tuple(profile['face'].normal_at()))
-        graph = self.parametric_graph
-        sketch = graph.results.get(profile.get('sketch_id')) if graph is not None else None
-        return np.array(tuple(sketch.plane.z_dir)) if sketch is not None else self.active_normal
-
-    def build_extrusion(self, index, amount, operation="new_body", offset=0.0,
-                        taper=0.0, symmetric=False, second_distance=None, extent="distance", target=None, reverse=False,
-                        **options):
-        from UI.model.operation_geometry import affected_bodies, thin_sketch_chains
-        from UI.model.component_extrude_scope import COMPONENT_EXTRUDE_TARGET,component_target_index,validate_component_extrude_options
-        scope=options.pop(COMPONENT_EXTRUDE_TARGET,None)
-        active=getattr(self,'active_component_occurrence',None)
-        if active is not None and operation!='new_body' and (not isinstance(scope,dict) or scope.get('occurrence')!=active):
-            raise ValueError('Choose one reviewed owned body for a component Extrude boolean.')
-        if operation == 'new_component':
-            if self.parametric_graph is None or self.active_component_occurrence is not None:
-                raise ValueError('Activate Root in a parametric design to create an extruded component.')
-            operation = 'new_body'
-        indices = (index,) if isinstance(index, int) else index
-        graph = self.parametric_graph
-        curves = options.pop('curves', None)
-        tangent_chain = options.pop('thin_tangent_chain', None)
-        if tangent_chain is not None and not curves:
-            raise ValueError('Tangent Chain needs one or more thin sketch curves.')
-        if curves and graph is not None:
-            profiles, normal = thin_sketch_chains(curves, curves[0][0], graph.results,
-                                                 tangent_chain=tangent_chain, wall=options.get('wall'))
-        else:
-            if not indices or any(not 0 <= i < len(self.profiles) for i in indices):
-                raise ValueError("Select a closed profile or thin sketch chain.")
-            records = [self.profiles[i] for i in indices]
-            if graph is not None and len({record.get('sketch_id') for record in records}) != 1:
-                self._multi_sketch_extrusion_selections(records)
-            profiles, normal = [record['face'] for record in records], self.extrusion_profile_normal(indices[0])
-        if active is not None and operation == 'new_body' and not curves and len(indices) > 1:
-            from UI.model.component_graph import active_component_creation
-            from UI.model.component_multi_profile_extrude import owned_extrude_profile_keys
-            from UI.model.component_sketch_scope import read_sketch_scope
-
-            owner = active_component_creation(graph, active) if graph is not None else None
-            source_id = records[0].get('sketch_id')
-            source = graph.feature_step(source_id) if graph is not None and source_id is not None else None
-            if (owner is None or source is None or source.kind != 'planar_sketch'
-                    or read_sketch_scope(source.parameters) != (owner[0], active)
-                    or any(row.get('temporary') or row.get('direct_face') or row.get('sketch_id') != source_id
-                           for row in records)):
-                raise ValueError('Choose named closed profiles of one component sketch.')
-            sketch = graph.results[source_id]
-            selectors = [self.profile_selection_parameters(sketch, row['profile_index'], row.get('pick_point'))
-                         for row in records]
-            owned_extrude_profile_keys({**options, 'operation': operation, 'extent': extent, 'profiles': selectors,
-                                        'target': target})
-            options['separate_profiles'] = True
-        base_id = self.profile_operation_base()
-        names, results = (graph.body_names.get(base_id), graph.results) if graph else (None, None)
-        if scope is not None:
-            validate_component_extrude_options({'operation':operation,'extent':extent,**options,
-                                                 'curves':curves,'profile_faces':any(item.get('temporary') for item in records) if not curves else False})
-            options['component_scope_index']=component_target_index(graph,scope,names,self.current_part,
-                                                                   [item.get('sketch_id') for item in records])
-        limit = (extrusion_target(target, self.current_part, base_id, names, results,
-                                  extend=options.get('target_extend', 'to_target')) if extent == 'to_object' else None)
-        if options.get('start'):
-            options['start'] = extrusion_target(options['start'], self.current_part, base_id, names, results)
-        if options.get('second_target'):
-            options['second_target'] = extrusion_target(
-                options['second_target'], self.current_part, base_id, names, results,
-                extend=options.get('second_target_extend', 'to_target'))
-        if options.get('affected') is not None:
-            options['affected'] = affected_bodies(options['affected'], self.current_part, base_id, names)
-        for boolean in ('cut', 'intersect'):
-            if scope_ids := options.pop(f'{boolean}_scope_body_ids', None):
-                from UI.model.extrude_cut_scope import cut_target_indices
-
-                options[f'{boolean}_scope'] = cut_target_indices(scope_ids, names, self.current_part, operation=boolean)
-        capture = options.get('capture_cut_scope', False) or options.get('capture_intersect_scope', False)
-        result = build_extrusion(profiles, normal, amount, operation, self.current_part, offset, taper, symmetric,
-                               second_distance, extent, limit, reverse, **options)
-        if capture:
-            shape, touched = result
-            return shape, tuple(names[index] for index in touched)
-        return result
-
     def commit_parametric_extrusion(self, index, distance, operation='new_body', offset=0.0,
                                     taper=0.0, symmetric=False, second_distance=None, extent='distance', target=None,
                                     reverse=False, **options):
@@ -5086,52 +5008,6 @@ class ActionManager(SketchEditHistory):
             return feature.id
         return self._install_profile_feature(feature)
 
-    def extrusion_feature(self, index, distance, operation='new_body', offset=0.0,
-                          taper=0.0, symmetric=False, second_distance=None, extent='distance', target=None,
-                          reverse=False, *, expressions=None, **options):
-        args = {'distance':float(distance), 'operation':operation, 'offset':float(offset),
-                'taper':float(taper), 'symmetric':bool(symmetric),
-                'second_distance':float(second_distance) if second_distance is not None else None, 'extent':extent}
-        if extent == 'to_object':
-            args['target'] = target
-        if extent == 'to_object' or options.get('second_extent') or options.get('directional_all'):
-            args['reverse'] = bool(reverse)
-        args.update(options)
-        args.update(expressions or {})
-        if curves := args.get('curves'):
-            graph = self.parametric_graph
-            if (base_id := self.profile_operation_base()) is not None:
-                args['base_id'] = base_id
-            return Feature.create('Extrude', 'extrude', args, curves[0][0])
-        indices = (index,) if isinstance(index, int) else index
-        if self.parametric_graph is not None and indices and all(0 <= i < len(self.profiles) for i in indices):
-            records = [self.profiles[i] for i in indices]
-            if len({record.get('sketch_id') for record in records}) > 1:
-                args['profiles'] = self._multi_sketch_extrusion_selections(records)
-                if (base_id := self.profile_operation_base()) is not None:
-                    args['base_id'] = base_id
-                return Feature.create('Extrude', 'extrude', args, args['profiles'][0]['sketch_id'])
-        return self._profile_feature(index, 'Extrude', 'extrude', args)
-
-    def _multi_sketch_extrusion_selections(self, records):
-        from UI.model.operation_geometry import MULTI_EXTRUDE_MAX_PROFILES
-
-        if len(records) > MULTI_EXTRUDE_MAX_PROFILES:
-            raise ValueError('Select at most 128 profiles for a multi-sketch Extrude.')
-        selections, identities = [], set()
-        for profile in records:
-            identity = profile.get('sketch_id')
-            sketch = self.parametric_graph.results.get(identity)
-            if sketch is None or not hasattr(sketch, 'profiles') or profile.get('temporary'):
-                raise ValueError('Multi-sketch Extrude needs closed sketch profiles, not model faces.')
-            index = profile['profile_index']
-            if (identity, index) in identities:
-                raise ValueError('The same profile was selected more than once.')
-            identities.add((identity, index))
-            selections.append({'sketch_id': identity, **self.profile_selection_parameters(
-                sketch, index, profile.get('pick_point'))})
-        return selections
-
     def commit_parametric_revolution(self, index, axis, angle, operation='new_body', **options):
         context=options.pop('component_context',None)
         active=self.active_component_occurrence
@@ -5154,57 +5030,12 @@ class ActionManager(SketchEditHistory):
         args['sketch_axis' if isinstance(axis, str) else 'axis_selection'] = axis
         return self._profile_feature(index, 'Revolve', 'revolve', args)
 
-    def _profile_feature(self, index, name, kind, args):
-        indices = (index,) if isinstance(index, int) else index
-        if self.parametric_graph is None or not indices or any(not 0 <= i < len(self.profiles) for i in indices):
-            raise ValueError('Select a parametric sketch profile.')
-        profiles = [self.profiles[i] for i in indices]
-        base_id = self.profile_operation_base()
-        if all(profile.get('temporary') for profile in profiles):
-            input_id = base_id
-            args['profile_faces'] = [
-                self.operation_geometry_selection('face', profile['face_index'],
-                                                  anchor=profile.get('pick_point'))['reference'] for profile in profiles
-            ]
-        else:
-            input_id = profiles[0].get('sketch_id')
-            sketch = self.parametric_graph.results.get(input_id)
-            if sketch is None:
-                raise ValueError('The selected profile is not part of a parametric sketch.')
-            if any(profile.get('sketch_id') != input_id for profile in profiles):
-                raise ValueError('Select profiles from the same sketch.')
-            if not isinstance(sketch, cad_core.Face):
-                if kind == 'extrude':
-                    args['along_sketch_normal'] = True
-                selections = [self.profile_selection_parameters(sketch, profile['profile_index'], profile.get('pick_point'))
-                              for profile in profiles]
-                if len(selections) == 1:
-                    args.update(selections[0])
-                else:
-                    args['profiles'] = selections
-        if base_id: args['base_id'] = base_id
-        return Feature.create(name, kind, args, input_id)
-
     def _install_profile_feature(self, feature):
         graph = FeatureGraph([*self.parametric_graph.features, feature], self.parametric_graph.parameters,
                              previous=self.parametric_graph)
         self.install_parametric_graph(graph)
         self.parametric_sketch_id = None
         return feature.id
-
-    @staticmethod
-    def profile_selection_parameters(sketch, index, anchor=None):
-        from UI.model.feature_graph import sketch_profile_witness
-        key = sketch.profile_keys[index]
-        if key is not None:
-            selection = {'profile_index': index, 'profile_count': len(sketch.profiles), 'profile_key': key}
-            witness = sketch_profile_witness(sketch, index, anchor)
-            if witness is not None:
-                selection['profile_witness'] = witness
-            return selection
-        if len(sketch.profiles) > 1:
-            raise ValueError('The selected profile cannot be identified unambiguously after rebuild.')
-        return {'profile_index': index, 'profile_count': len(sketch.profiles)}
 
     def extrude_profile(self, index, amount, operation="new_body", offset=0.0,
                         taper=0.0, symmetric=False, second_distance=None, extent="distance"):
@@ -5285,7 +5116,7 @@ class ActionManager(SketchEditHistory):
                                  *, preserve_camera=False, component_new_body=False, component_sketch=None,
                                  initial_undo=None, modeling_mode_switch=False, component_datum=None,
                                  component_sketch_redefinition=None, component_profile_extrude_edit=None,
-                                 insert_at=None, component_pose=False):
+                                 insert_at=None, component_pose=False, prepared=None):
         from UI.model.component_graph import COMPONENT_CONTEXT_UNSUPPORTED, active_component_creation
         from UI.model.history_marker import marker_after_change
 
@@ -5398,7 +5229,9 @@ class ActionManager(SketchEditHistory):
             if component_pose and preserve_camera and marker is None and next_marker is None:
                 self.display_result(solid, fit_camera=False, component_pose=True)
             elif preserve_camera:
-                self.display_result(solid, fit_camera=False)
+                self.display_result(solid, fit_camera=False, prepared=prepared)
+            elif prepared is not None:
+                self.display_result(solid, prepared=prepared)
             else:
                 self.display_result(solid)
         else:
@@ -5452,14 +5285,19 @@ class ActionManager(SketchEditHistory):
             self.plotter.render()
         self.timeline_callback()
 
-    def commit_result(self, part, title="Solid operation", parameters=None):
+    def commit_result(self, part, title="Solid operation", parameters=None, *, prepared=None, preserve_camera=False):
         if self.parametric_graph is not None:
             raise ValueError('This operation is not yet supported in parametric mode; use the Timeline editor.')
         # Validate metadata before modifying the model.
         from UI.model.timeline import validate_entry
         record = validate_entry({'title': title, 'parameters': parameters or {}})
         previous = self.current_part
-        self.display_result(part)
+        if preserve_camera:
+            self.display_result(part, fit_camera=False, prepared=prepared)
+        elif prepared is None:
+            self.display_result(part)
+        else:
+            self.display_result(part, prepared=prepared)
         self.undo_stack.append(previous)
         self.redo_stack.clear()
         self.legacy_migration_redo = None
@@ -5476,7 +5314,10 @@ class ActionManager(SketchEditHistory):
         self._seed_boundary_cache.clear()
         self._volume_boundary_bounds.clear()
         self._selection_body_groups = None
+        self._prepared_body_descriptions = None
         self._canonical_body_mesh = None
+        self._extrusion_source = None
+        self._display_stamp = None
 
     def _restore_result(self, part):
         if (thread_scene := getattr(self, 'thread_scene', None)) is not None:
@@ -5841,7 +5682,14 @@ class ActionManager(SketchEditHistory):
         self.status_callback("Solid operation redone.")
         return True
 
-    def display_result(self, part, *, fit_camera=True, component_pose=False):
+    def reusable_display(self):
+        mesh = self._canonical_body_mesh
+        if (mesh is not None and self._display_stamp is not None
+                and mesh.GetMeshMTime() == self._display_stamp):
+            return self.current_part, mesh
+        return None
+
+    def display_result(self, part, *, fit_camera=True, component_pose=False, prepared=None):
         # Prepare the display mesh before committing or removing the existing scene.
         # A newly closed torus can cost tens of thousands of display triangles.
         # Use the converter's interactive angle on Delete, retaining chord
@@ -5855,13 +5703,18 @@ class ActionManager(SketchEditHistory):
                                         topology)
         if pv_mesh is None:
             topology = None
-            pv_mesh = b123d_to_pro_mesh(part, 0.001, angle, capture_parameters=True)
+            if prepared is not None and prepared.matches(part, angle):
+                pv_mesh = prepared.mesh
+            else:
+                previous = self.reusable_display() if not component_pose and angle == .05 else None
+                pv_mesh = b123d_to_pro_mesh(part, 0.001, angle, capture_parameters=True, previous=previous)
         if (thread_scene := getattr(self, 'thread_scene', None)) is not None:
             thread_scene.clear()
         self._clear_cad_pick_caches()
         self._clear_sketch_spatial_actors()
         self.clear_scene_selection(render=False)
         self.current_part = part
+        self._extrusion_source = getattr(prepared, 'extrusion_source', None) if prepared is not None and pv_mesh is prepared.mesh else None
         if topology is not None:
             # The pose transform verified every face and its body index.
             self._selection_body_groups = (part, *topology[1:])
@@ -5897,17 +5750,40 @@ class ActionManager(SketchEditHistory):
             split_sharp_edges=False,
             name="main_part",
             reset_camera=False,
+            render=False,
         )
         
         self._canonical_body_mesh = pv.wrap(actor.GetMapper().GetInput())
+        if self._canonical_body_mesh.GetNumberOfCells() >= DENSE_CELLS and not component_pose:
+            if angle == .05:
+                self._display_stamp = self._canonical_body_mesh.GetMeshMTime()
+            if (prepared is not None and pv_mesh is prepared.mesh and hasattr(prepared, 'topology')):
+                self._pick_part = part
+                self._body_faces, self._body_edges, self._edge_ids = prepared.topology
+                if (descriptions := getattr(prepared, 'body_descriptions', None)) is not None:
+                    self._prepared_body_descriptions = part, actor, descriptions
+                self._face_geometry, self._edge_samples = {}, {}
+                self._hover_locators = prepared.locators
+            self._hover_locators.locator(self._canonical_body_mesh)
+            self._face_cache.present_faces(self._canonical_body_mesh)
+            self._cache_body_topology()
 
         # ФИКС КРАСНОЙ ГРАНИ: три строки которые решают всё
         actor.GetProperty().SetBackfaceCulling(False)
         actor.SetBackfaceProperty(None)
         self.plotter.renderer.SetTwoSidedLighting(True)
         
-        if fit_camera:
-            view_isometric(self.plotter, self.modeling_orientation, front=self.cube_front)
+        if fit_camera and self._canonical_body_mesh.GetNumberOfCells() >= DENSE_CELLS:
+            # PyVista fits the bounds in view_isometric/view_vector already.
+            # Its isometric setter temporarily clears camera_set. Reading
+            # plotter.camera in our clipping observer at that point would
+            # recursively reset the camera and draw the entire scene twice.
+            with self.defer_camera_clipping():
+                view_isometric(self.plotter, self.modeling_orientation, front=self.cube_front, render=False)
+                self.plotter.renderer.camera_set = True
+            self.plotter.render()
+        elif fit_camera:
+            view_isometric(self.plotter, self.modeling_orientation, front=self.cube_front, render=False)
             self.plotter.reset_camera()
         else:
             self.refresh_camera_clipping()

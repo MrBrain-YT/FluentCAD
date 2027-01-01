@@ -3,20 +3,21 @@
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.main.icons import chrome_icon
+from UI.main.project_panel_ui import ProjectRowDelegate, VERSION_ROLE
 
 
 _ICONS = {'folders': 'folder', 'items': 'document', 'designs': 'box'}
 
 
-class FusionFileDelegate(QtWidgets.QStyledItemDelegate):
-    def __init__(self, parent):
-        super().__init__(parent)
-        parent.setMouseTracking(True)
-
+class FusionFileDelegate(ProjectRowDelegate):
     def sizeHint(self, option, index):
+        if index.data(VERSION_ROLE) is not None:
+            return super().sizeHint(option, index)
         return QtCore.QSize(1, max(36, option.fontMetrics.height() + 10))
 
     def paint(self, painter, option, index):
+        if index.data(VERSION_ROLE) is not None:
+            return super().paint(painter, option, index)
         rect, palette = option.rect, option.palette
         kind = getattr(index.data(QtCore.Qt.UserRole), 'kind', None)
         selected = option.state & QtWidgets.QStyle.State_Selected

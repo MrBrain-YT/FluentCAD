@@ -1,5 +1,6 @@
 """Browse Fusion Team and manage a single cloud operation at a time."""
 from html import escape
+from dataclasses import replace
 from pathlib import Path
 from threading import Event
 
@@ -8,10 +9,11 @@ from PySide6 import QtCore, QtGui, QtWidgets as W
 from UI.main.button_labels import PanelButton
 from UI.main.export_dialog import select_destination
 from UI.main.fusion_file_rows import FusionFileDelegate
+from UI.main.fusion_previews import FusionPreviews
 from UI.main.fusion_sync_dialog import TransferReview
 from UI.main.fusion_team_strings import translator
 from UI.main.icons import tool_icon
-from UI.main.project_panel_ui import rule
+from UI.main.project_panel_ui import MODIFIED_ROLE, VERSION_ROLE, rule, version_date
 from UI.model import fusion_documents, fusion_oauth, fusion_sync
 from UI.model.fusion_session import FusionSession, configured_client_id
 from UI.model.fusion_team import FusionError, FusionTeam, web_view_url
@@ -205,7 +207,8 @@ class FusionTeamPanel(W.QWidget):
         self.files = W.QListWidget()
         self.files.setObjectName('fusionTeamFiles')
         self.files.setItemDelegate(FusionFileDelegate(self.files))
-        self.files.setUniformItemSizes(True)
+        self.files.itemDelegate().history.connect(lambda item: self.panel.show_history(item, self))
+        self.previews = FusionPreviews(self)
         self.files.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         self.files.setVerticalScrollMode(W.QAbstractItemView.ScrollPerPixel)
         self.files.setMinimumHeight(112)
@@ -221,12 +224,29 @@ class FusionTeamPanel(W.QWidget):
         self.link.setObjectName('fusionInfo')
         body.addWidget(self.link)
         self.entry_web = self._button(body, 'View selection on the web', self.open_entry_web)
-        self.open_button = self._button(body, 'Open in FluentCAD', self.open_selected)
         self.download = self._button(body, 'Download copy…', self.download_copy)
         self.sync = self._button(body, 'Sync now…', self.sync_file)
-        self.archive = self._button(body, 'Export F3D / F3Z…', self.export_design)
-        self.upload = self._button(body, 'Upload file…', self.new_file)
-        self.upload.setObjectName('fusionPrimary')
+        # Double-click / Enter remains the primary way to open a model.
+        # An empty folder must still offer uploads.
+        self.file_menu = W.QMenu(self.files)
+        self.open_action = self.file_menu.addAction('', self.open_selected)
+        self.archive = self.file_menu.addAction('', self.export_design)
+        self.file_menu.addSeparator()
+        self.upload = self.file_menu.addAction('', self.new_file)
+        self._captions.extend(((self.open_action, 'Open in FluentCAD'),
+                               (self.archive, 'Export F3D / F3Z…'), (self.upload, 'Upload file…')))
+        for widget in (self.files, self.empty, self.location):
+            widget.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
+            widget.customContextMenuRequested.connect(lambda pos, w=widget: self._show_file_menu(w, pos))
+
+    def _show_file_menu(self, widget, pos):
+        if self.job or self.panel.project_offline or not self.stack:
+            return
+        view = self.files.viewport() if widget is self.files else widget
+        item = self.files.itemAt(pos) if widget is self.files else None
+        self.files.setCurrentItem(item)
+        self.selection_changed()
+        self.file_menu.popup(view.mapToGlobal(pos))
 
     def retranslate(self):
         tr = self.tr_text
@@ -239,6 +259,7 @@ class FusionTeamPanel(W.QWidget):
         self.search.setPlaceholderText(tr('Search this folder'))
         self.search.setAccessibleName(self.search.placeholderText())
         self.files.setAccessibleName(tr('Files and folders'))
+        self.files.itemDelegate().history_hint = tr('Version history')
         self.hubs.setAccessibleName(tr('Team'))
         self.projects.setAccessibleName(tr('Project'))
         for control, name in ((self.details, 'Project details'), (self.web, 'View project on the web'),
@@ -279,6 +300,7 @@ class FusionTeamPanel(W.QWidget):
             self.cancel_button.setEnabled(False)
 
     def reset(self):
+        self.previews.reset()
         self.team = self.project = None
         self.stack = []
         self.hubs.clear()
@@ -312,7 +334,9 @@ class FusionTeamPanel(W.QWidget):
         self.up.setEnabled(len(self.stack) > 1)
         self.refresh.setEnabled(bool(self.team))
         self.search.setEnabled(bool(self.stack))
-        self.upload.setEnabled(bool(self.stack))
+        self.upload.setEnabled(enabled and bool(self.stack))
+        if not enabled or not self.stack:
+            self.file_menu.close()
         self.cancel_button.setVisible(bool(self.cancel))
         self.cancel_button.setEnabled(bool(self.cancel and not self.cancel.is_set()))
         self.selection_changed()
@@ -487,6 +511,7 @@ class FusionTeamPanel(W.QWidget):
             self._open_resource(item.data(QtCore.Qt.UserRole).web)
 
     def reload_folder(self):
+        self.previews.retry_missing()
         if self.stack:
             current = self.files.currentItem()
             self.browse(self.stack, select=current.data(QtCore.Qt.UserRole).id if current else None)
@@ -508,9 +533,33 @@ class FusionTeamPanel(W.QWidget):
         if self.files.currentItem() and self.files.currentItem().isHidden():
             self.files.setCurrentRow(-1)
         self.count.setText(str(found))
+        self.previews.schedule()
         self.files.setVisible(bool(found) or not self.stack)
         self.empty.setText(self.tr_text('No matching files or folders' if query else 'This folder is empty')
                            if self.stack and not found else '')
+
+    def set_card(self, item, entry):
+        item.setData(QtCore.Qt.UserRole, entry)
+        if entry.kind in ('items', 'designs'):
+            item.setData(VERSION_ROLE, entry.number)
+            detail = version_date(entry.modified) or (
+                'Autodesk Fusion' if entry.kind == 'designs' else Path(entry.name).suffix[1:].upper())
+            item.setData(MODIFIED_ROLE, detail)
+            version = f'V{entry.number}' if entry.number else self.tr_text('Version history')
+            item.setData(QtCore.Qt.AccessibleTextRole, f'{entry.name} · {version} · Alt+Enter')
+
+    def update_card(self, identity, version):
+        for i in range(self.files.count()):
+            item = self.files.item(i)
+            entry = item.data(QtCore.Qt.UserRole)
+            if entry.id == identity:
+                thumbnail = getattr(version, 'thumbnail', '')
+                if thumbnail != entry.thumbnail or version.number != entry.number:
+                    item.setIcon(QtGui.QIcon())
+                self.set_card(item, replace(entry, number=version.number,
+                                            modified=version.modified, thumbnail=thumbnail))
+                self.previews.schedule()
+                break
 
     def browse(self, stack, note='', select=None):
         if not stack:
@@ -525,7 +574,7 @@ class FusionTeamPanel(W.QWidget):
             self.files.clear()
             for entry in entries:
                 item = W.QListWidgetItem(entry.name)
-                item.setData(QtCore.Qt.UserRole, entry)
+                self.set_card(item, entry)
                 item.setToolTip(f'<qt>{escape(entry.name)}</qt>')
                 self.files.addItem(item)
                 if entry.id == select:
@@ -624,7 +673,7 @@ class FusionTeamPanel(W.QWidget):
         entry, binding = self.selected()
         item = self.files.currentItem()
         self.entry_web.setVisible(bool(item and web_view_url(item.data(QtCore.Qt.UserRole).web)))
-        self.open_button.setVisible(bool(item and fusion_documents.supported(item.data(QtCore.Qt.UserRole))))
+        self.open_action.setVisible(bool(item and fusion_documents.supported(item.data(QtCore.Qt.UserRole))))
         design = item is not None and item.data(QtCore.Qt.UserRole).kind == 'designs'
         self.archive.setVisible(design)
         self.sync.setVisible(bool(binding))

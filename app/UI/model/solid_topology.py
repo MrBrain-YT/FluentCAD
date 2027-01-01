@@ -1,9 +1,18 @@
 """Edge incidence checks for native solid edits."""
 from OCP.BRep import BRep_Tool
+from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
 from OCP.TopExp import TopExp
 from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape
 from OCP.TopoDS import TopoDS
+
+
+def valid_assembly(shape, body_count):
+    """Run the same geometrical checks in parallel from analyzer construction."""
+    if body_count < 8:
+        return shape.is_valid
+    # Setting parallelism after construction misses OCCT's initial checks.
+    return BRepCheck_Analyzer(shape.wrapped, True, True).IsValid()
 
 
 def has_closed_edges(shape):

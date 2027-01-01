@@ -22,7 +22,7 @@ import build123d as cad
 
 from UI.model.f3d_desktop import _PATH
 from UI.model.f3d_import_sketch import Sketch, frame, plane_args, require, vector
-from UI.model.f3d_timeline import _FEATURES, _Reader, _SEGMENT, _records, _timeline
+from UI.model.f3d_timeline import _FEATURES, _Reader, _SEGMENT, _records, _timeline, display_steps
 from UI.model.feature_graph import Feature, FeatureGraph, resolve_parameters
 from UI.model.fusion_f3d import _check_bodies, _executable
 from UI.model.geometry_references import make_reference, resolve_reference
@@ -245,7 +245,8 @@ def _timeline_steps(design, native, streams):
     if streams:
         records, roots = _records(*streams)
         binary = _timeline(records, roots)
-        require([step[0] for step in binary] == [r['record_index'] for _, r, _ in rows],
+        require([(obj, kind) for obj, kind, _ in binary] ==
+                [(r['record_index'], _feature_class(op)) for _, r, op in rows],
                 'binary timeline and decoded features differ')
     else:
         records = {}
@@ -438,11 +439,15 @@ def _feature_class(op):
     return {'datum': 'datum_plane', 'sketch': 'planar_sketch'}.get(op['kind'], op['kind'])
 
 
-def _build(document, streams):
+def _build(document, streams, *, on_timeline=None):
     require(document['ir_version'] == '11' and document['units']['length'] == 'millimeter'
             and document['units']['angle'] == 'radian', 'CADIR version or units')
     design, native = document['design'], document['native']['f3d']
     rows, records = _timeline_steps(design, native, streams)
+    if on_timeline is not None:
+        # Capture the validated native members before solving sketches or
+        # inserting FluentCAD support planes. Rebuilding may still fail.
+        on_timeline(display_steps((f.get('name'), _feature_class(op)) for f, _, op in rows))
     require(len(design['parameters']) <= 8192, 'too many parameters')
     require(not document['model']['occurrences'], 'component occurrences')
     for section in ('spatial_sketches', 'programs', 'spreadsheets', 'configurations', 'arrangements'):
@@ -558,7 +563,7 @@ def _verify(original, graph):
             abs(a.volume-b.volume) <= delta + a.volume*1.e-6, reason)
 
 
-def read_graph(data: bytes) -> FeatureGraph:
+def read_graph(data: bytes, *, on_timeline=None) -> FeatureGraph:
     """Rebuild the complete supported design, or reject it without returning a partial graph."""
     try:
         streams = _archive(data)
@@ -566,7 +571,7 @@ def read_graph(data: bytes) -> FeatureGraph:
             folder = Path(temp)
             with _convert(data, folder, 'cadir').open('rb') as stream:
                 document = json.load(stream)
-            graph = _build(document, streams)
+            graph = _build(document, streams, on_timeline=on_timeline)
             if document['geometry']['bodies']:
                 require(graph.latest_solid is not None, 'missing solid history')
                 # STEP is an independent check of the stored bodies, never an

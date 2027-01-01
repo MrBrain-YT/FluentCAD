@@ -121,7 +121,7 @@ from UI.main.export_dialog import export_file
 from UI.main.step_export import export_step_command
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS, import_sketch_dxf
 from UI.main.sketch_dxf_export import save_sketch_dxf_command
-from UI.model.solid_operations import import_iges_body, import_step_body
+from UI.model.solid_operations import import_iges_body
 from UI.model.snapshot import save_snapshot, validate_display_name
 from UI.model.feature_graph import Feature, FeatureGraph, RebuildError
 from UI.model.direct_model_cut import analyze_direct_model_cut, convert_to_direct_model
@@ -3695,7 +3695,9 @@ class LayoutManager:
             manager.create_offset_plane(plane['base'], plane['offset'], plane.get('origin'), plane.get('normal'),
                                         label=plane.get('label'), identity=plane.get('id'))
         if (graph := state.get('graph')) is not None:
-            manager.install_parametric_graph(graph, reset_history=True, allow_empty=True)
+            prepared = state.pop('prepared_display', None)
+            manager.install_parametric_graph(graph, reset_history=True, allow_empty=True,
+                                             **({'prepared': prepared} if prepared is not None else {}))
             manager.graph_undo = state['history']['undo'].copy()
             manager.graph_redo = state['history']['redo'].copy()
         else:
@@ -7980,7 +7982,7 @@ class LayoutManager:
             data = graph.to_data()
             data['features'].append({'id': feature.id, 'name': feature.name, 'kind': feature.kind,
                 'parameters': feature.parameters, 'input_id': feature.input_id, 'suppressed': False})
-            self.action_manager.install_parametric_graph(FeatureGraph.from_data(data))
+            self.action_manager.install_parametric_graph(FeatureGraph.from_data(data, previous=graph))
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self.window, 'Add feature', str(exc))
 
@@ -8300,9 +8302,12 @@ class LayoutManager:
                             raise ValueError('The model changed while editing the operation.')
                         if history.owned_profile_edit and manager.active_component_occurrence != history.opening_occurrence:
                             raise ValueError('The modeling context changed. Reopen this extrusion.')
-                        manager.install_parametric_graph(
-                            history.rebuild_with(dialog),
-                            component_profile_extrude_edit=history.feature.id if history.owned_profile_edit else None)
+                        candidate = history.rebuild_with(dialog)
+                        if candidate is not history.original_graph:
+                            prepared = getattr(dialog, 'prepared_display', None)
+                            manager.install_parametric_graph(
+                                candidate, prepared=prepared, preserve_camera=hasattr(prepared, 'topology'),
+                                component_profile_extrude_edit=history.feature.id if history.owned_profile_edit else None)
                     elif isinstance(dialog,ComponentDatumDialog):
                         if manager.parametric_graph is not dialog.graph or dialog.candidate is None:
                             raise ValueError('The modeling context changed. Reopen this construction.')
@@ -8458,7 +8463,7 @@ class LayoutManager:
                                                              preserve_camera=manager.current_part is not None,
                                                              component_new_body=True)
                     elif manager.parametric_graph is not None and type(dialog) is ExtrudeDialog:
-                        manager.commit_parametric_extrusion(*dialog.extrusion_arguments(), **dialog.feature_options())
+                        dialog.commit_extrusion()
                     elif manager.parametric_graph is not None and isinstance(dialog, RevolveDialog):
                         manager.commit_parametric_revolution(dialog.profile_selection(), dialog.current_axis(),
                                                              dialog.effective_angle(), dialog.operation.currentData(),
@@ -8477,7 +8482,13 @@ class LayoutManager:
                         from UI.main.parametric_operations import commit_parametric_operation
                         commit_parametric_operation(manager, dialog)
                     else:
-                        manager.commit_result(dialog.result_shape, dialog.windowTitle(), self.operation_parameters(dialog))
+                        options = {}
+                        if (prepared := getattr(dialog, 'prepared_display', None)) is not None:
+                            options['prepared'] = prepared
+                            if type(dialog) is ExtrudeDialog and hasattr(prepared, 'topology'):
+                                options['preserve_camera'] = True
+                        manager.commit_result(dialog.result_shape, dialog.windowTitle(), self.operation_parameters(dialog),
+                                              **options)
                 except Exception as exc:
                     operation_error = exc
             if type(dialog) in (ExtrudeDialog, RevolveDialog):
@@ -12237,6 +12248,28 @@ class LayoutManager:
                     QtWidgets.QMessageBox.warning(self.window, 'Sketch', str(exc))
                 return
             self.leave_sketch_workspace()
+        # Profile selection, handle creation and panel placement can each
+        # request a redraw of the same assembly. Draw only the final state.
+        display = manager.reusable_display()
+        if display is None:
+            return self._show_extrusion_panel(manager)
+        from UI.main.geometry_jobs import Job, process
+        from UI.model.cad_pick_locator import DENSE_CELLS
+        from UI.model.display_patch import patch_source
+        if display[1].n_cells >= DENSE_CELLS:
+            process.prewarm()
+            Job(lambda cancel: patch_source(*display), lambda *_: None).start()
+        plotter = manager.plotter
+        suppressed = plotter.suppress_rendering
+        plotter.suppress_rendering = True
+        try:
+            self._show_extrusion_panel(manager)
+        finally:
+            plotter.suppress_rendering = suppressed
+            if not suppressed:
+                plotter.render()
+
+    def _show_extrusion_panel(self, manager):
         indices = manager.extrusion_profile_indices()
         curves = ()
         if manager.parametric_graph is not None and not indices:
@@ -12630,7 +12663,11 @@ class LayoutManager:
                              'datum_point', 'plane_tangent', 'user_coordinate_system'))
 
         def import_solid():
-            from UI.model.project_insert import append_frozen_solids
+            from UI.model.project_insert import append_frozen_solids, insert_step
+            from UI.main.geometry_jobs import LARGE_STEP, import_step_async, process
+            if getattr(self, '_step_job', None) is not None:
+                self.report_status('Importing STEP…')
+                return
             manager = self.action_manager
             if not self.documents.can_edit_for_project_drop():
                 self.report_status('Finish the current sketch and solid operation first.')
@@ -12639,15 +12676,21 @@ class LayoutManager:
                 self.report_status(self._component_context_notice())
                 return
             tr = self.shell_language.text
+            process.prewarm()
             path, _ = QtWidgets.QFileDialog.getOpenFileName(
                 self.window, tr('Import STEP or IGES'), '', tr('Solid models (*.step *.stp *.iges *.igs)'))
             if not path:
                 return
             try:
                 iges = Path(path).suffix.casefold() in {'.igs', '.iges'}
-                result = import_iges_body(path) if iges else import_step_body(path)
                 title = 'Import IGES' if iges else 'Import STEP'
-                append_frozen_solids(manager, result, f'{tr(title)} · {Path(path).name}'[:128])
+                title = f'{tr(title)} · {Path(path).name}'[:128]
+                if iges:
+                    append_frozen_solids(manager, import_iges_body(path), title)
+                elif Path(path).stat().st_size >= LARGE_STEP or manager.reusable_display() is not None:
+                    return import_step_async(self, path, title)
+                else:
+                    insert_step(manager, path, title)
                 self.window.statusBar().showMessage(f"Imported: {path}", 5000)
             except Exception as exc:
                 self.report_status(str(exc))

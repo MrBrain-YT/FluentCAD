@@ -45,7 +45,7 @@ from UI.model.mesh_component_motion import (MESH_COMPONENT_POSE, UnresolvedMeshP
                                            evaluate_mesh_occurrence_pose, motion_dependencies)
 from UI.model.rigid_joint import (ASSEMBLY_JOINT_KINDS, MOTION_LINK_KIND, build_rigid_joint, dependencies as rigid_dependencies,
                                   validate_history as validate_rigid_history)
-from UI.model.geometry_references import resolve_reference
+from UI.model.geometry_references import GeometryReferenceBatch, resolve_reference
 from UI.model.body_visibility import describe_body, resolve_body_targets, resolve_body_reference, resolve_solid_body_reference
 from UI.model.operation_geometry import affected_bodies, extrusion_target, revolution_axis, revolution_limit, thin_sketch_chains
 from UI.model.sketch_links import freeze_sketch_geometry, rebuild_sketch_link, restore_sketch_geometry, validate_sketch_links
@@ -581,6 +581,11 @@ class FeatureGraph:
         return deepcopy(self._features)
 
     @property
+    def evaluation_token(self):
+        """Invalidate in-flight geometry even on in-place history edits."""
+        return self._evaluation_token
+
+    @property
     def design_intent(self):
         return self._design_intent
 
@@ -850,6 +855,28 @@ class FeatureGraph:
             setattr(candidate, key, getattr(self, key).copy())
         return candidate
 
+    def reviewed_extrusion_scope(self, feature, field):
+        """Freeze only the affected subset of a just-evaluated Auto-Select.
+
+        Scoped Cut and Intersect retain the original solid for every miss.
+        Narrowing the saved targets to actual hits preserves both the result
+        and its body lineage without repeating the same Boolean.
+        """
+        from UI.model.extrude_cut_scope import CUT_TARGETS, INTERSECT_TARGETS
+
+        if (field not in (CUT_TARGETS, INTERSECT_TARGETS) or feature.kind != 'extrude'
+                or not self._features or self._features[-1] != feature
+                or feature.parameters[field]['mode'] != 'auto'):
+            raise ValueError('Expected an Auto-Select extrusion preview.')
+        hits = self.reviewed_touched[feature.id]
+        if not hits or not set(hits).issubset(feature.parameters[field]['bodies']):
+            raise ValueError('Invalid extrusion body scope.')
+        # The evaluator copied the input feature. Substitute the instance
+        # owned by this graph, leaving the caller's request unchanged.
+        saved = self._features[-1]
+        params = {**saved.parameters, field: dict(mode='auto', bodies=list(hits))}
+        return self._with_replaced_result_state(saved, params)
+
     @property
     def latest_solid_id(self):
         return self.solid_id_at(len(self._features))
@@ -988,9 +1015,16 @@ class FeatureGraph:
                 except ValueError as exc:
                     raise RebuildError(str(exc), feature.id) from exc
         component_registry = validate_component_registry(features)
-        if previous is not None and parameters == previous._parameters:
+        if previous is not None:
+            parameters_changed = parameters != previous._parameters
             new_ids = all_ids - {feature.id for feature in previous._features}
             for new, old in zip(features, previous._features):
+                # Appending a feature may also introduce a document parameter.
+                # A plain imported root and its body names depend only on the
+                # saved BREP and feature ID. Re-evaluate everything after it.
+                if parameters_changed and (start or new.kind != 'frozen_body' or new.input_id is not None
+                                           or new.parameters.keys() != {'brep'} or new.id not in previous.results):
+                    break
                 if new.id in replay_errors or (old.id in previous.replay_errors and old.id not in replay_ids):
                     break
                 component_metadata = same_component_geometry(new, old) and new != old
@@ -3069,11 +3103,13 @@ class FeatureGraph:
                                                                tangent_chain=args.get('thin_tangent_chain'), wall=args.get('wall'))
                     elif 'profile_faces' in args:
                         refs = args['profile_faces']
-                        if (not hasattr(source, 'solids') or not source.solids() or not isinstance(refs, list)
+                        lookup = GeometryReferenceBatch.for_profile(source)
+                        if (not hasattr(source, 'solids') or not lookup.bodies() or not isinstance(refs, list)
                                 or not refs or any(not isinstance(ref, dict) or ref.get('kind') != 'face' for ref in refs)):
                             raise ValueError('Select one or more planar faces of a solid.')
-                        faces = list(source.faces())
-                        indices = [resolve_reference(ref, source, feature.input_id, body_names=body_names.get(feature.input_id))
+                        faces = lookup.entities('face')
+                        indices = [resolve_reference(ref, source, feature.input_id,
+                                                     body_names=body_names.get(feature.input_id), _lookup=lookup)
                                    for ref in refs]
                         if len(set(indices)) != len(indices):
                             raise ValueError('The same face was selected more than once.')
@@ -3187,8 +3223,7 @@ class FeatureGraph:
                             directional_all=args.get('directional_all', False),
                             capture_scope_provenance=bool(scopes), separate_profiles=independent_profiles, **scopes)
                         if scopes:
-                            if COMPONENT_EXTRUDE_TARGET in args:
-                                reviewed_touched[feature.id]=tuple(body_names[base_id][index] for index in result.touched)
+                            reviewed_touched[feature.id] = tuple(body_names[base_id][index] for index in result.touched)
                             extrusion_origins = result.source_indices
                             result = result.shape
                     else:
@@ -4291,6 +4326,7 @@ class FeatureGraph:
          self.drilled_threads, self.fillet_patch_groups) = self._build(
             features, parameters, previous, replay_ids=replay_ids)
         self._features, self._parameters = features, parameters
+        self._evaluation_token = object()
         # A dependency may have prevented evaluation altogether. Retain the
         # right to retry that saved operation until it actually builds.
         self._pending_replay = frozenset(self.blocked).intersection(replay_ids)
@@ -4365,6 +4401,7 @@ class FeatureGraph:
                          for feature in self._features)
         if changes.keys() == {'name'}:
             self._features = features
+            self._evaluation_token = object()
         else:
             self._commit(features, self.parameters)
 

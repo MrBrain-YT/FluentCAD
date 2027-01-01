@@ -506,7 +506,10 @@ class MouseNavigation(QtCore.QObject):
         if actor is not None:
             self.picker.InitializePickList()
             self.picker.AddPickList(actor)
-            if self.picker.Pick(*pixel, 0, self.viewport.renderer):
+            cache = getattr(self.manager, '_hover_locators', None)
+            hit = (cache.pick(self.picker, pixel, self.viewport.renderer, (actor,)) if cache is not None
+                   else self.picker.Pick(*pixel, 0, self.viewport.renderer))
+            if hit:
                 return np.asarray(self.picker.GetPickPosition())
         return None
 
@@ -611,8 +614,9 @@ class MouseNavigation(QtCore.QObject):
         pixel = self._pixel(point)
         anchor = self._unproject(pixel, self._focal_depth())
         if camera.GetParallelProjection():
-            camera.SetParallelScale(np.clip(camera.GetParallelScale() / factor, 1e-6, 1e9))
-            self._translate(anchor - self._unproject(pixel, self._focal_depth()))
+            with self._camera_edit():
+                camera.SetParallelScale(np.clip(camera.GetParallelScale() / factor, 1e-6, 1e9))
+                self._translate(anchor - self._unproject(pixel, self._focal_depth()))
         else:
             picked = self._body_at(pixel)
             if picked is not None:

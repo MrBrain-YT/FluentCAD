@@ -66,8 +66,15 @@ class ComponentOriginScene:
             return False
         changed = bool(self.actors)
         self.clear()
+        if not any(elements for _, elements in stamp):
+            self._display = stamp
+            return changed
         part = manager.current_part
-        amplitude = part.bounding_box().diagonal if part is not None else 24.
+        # This is only the screen decoration scale. Use the already computed
+        # viewport extent instead of cleaning and traversing the exact B-rep.
+        mesh = getattr(manager, '_canonical_body_mesh', None)
+        amplitude = (mesh.GetLength() if mesh is not None and part is not None else
+                     part.bounding_box().diagonal if part is not None else 24.)
         length = max(3., min(80., amplitude * .22))
         for identity, elements in stamp:
             frame = index.display_frame(identity)

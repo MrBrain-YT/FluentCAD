@@ -19,6 +19,26 @@ def model():
 
 
 class CADFaceCacheTest(unittest.TestCase):
+    def test_hover_compacts_only_referenced_triangles_without_poisoning_model_data(self):
+        cache, mesh = CADFaceCache(), model()
+        preview = cache.extract(mesh, {3, 0}, geometry_only=True)
+        self.assertIs(cache.extract(mesh, {0, 3}, geometry_only=True), preview)
+        self.assertLess(preview.n_points, mesh.n_points)
+        self.assertFalse(preview.cell_data.keys())
+        part = cache.extract(mesh, {0, 3})
+        self.assertIn('test_original', part.cell_data)
+        np.testing.assert_array_equal(preview.points[preview.regular_faces], part.points[part.regular_faces])
+        mesh.points = mesh.points + [0., 0., 1.]
+        updated = cache.extract(mesh, {3, 0}, geometry_only=True)
+        np.testing.assert_allclose(updated.points, preview.points + [0., 0., 1.])
+
+    def test_hover_keeps_nontriangular_faces(self):
+        mesh = pv.Plane(i_resolution=2, j_resolution=1)
+        mesh.cell_data['face_id'] = [0, 1]
+        preview = CADFaceCache().extract(mesh, {1}, geometry_only=True)
+        self.assertEqual(preview.n_cells, 1)
+        self.assertEqual(preview.n_points, 4)
+
     def test_exact_membership_order_and_attributes_match_original_extraction(self):
         cache = CADFaceCache()
         mesh = model()

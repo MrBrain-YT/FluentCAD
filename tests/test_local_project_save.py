@@ -3,6 +3,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from build123d import Box
 
@@ -19,6 +20,8 @@ class LocalProjectSaveTest(unittest.TestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
+        history = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch('UI.model.local_versions._root', return_value=Path(history).resolve()))
         self.path = self.root / 'save.fcad'
 
     def test_existing_bytes_are_untouched_until_valid_staged_snapshot_is_ready(self):

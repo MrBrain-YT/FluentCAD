@@ -104,7 +104,7 @@ class CloudDocumentTest(TestCase):
         self.install(block(9))
         self.docs.refresh()
         self.assertTrue(doc.dirty)
-        self.page.open_button.click()
+        self.page.open_action.trigger()
         self.team.download.assert_called_once()
         self.assertEqual(len(self.docs.documents), 1)
         self.page.stack.append(('other', 'Unrelated folder'))
@@ -256,6 +256,7 @@ class CloudDocumentTest(TestCase):
             self.skipTest('No local Base Feature example')
         self.open_design(source.read_bytes(), 'f3d')
         self.assertIn('Only the geometry', self.page.message.text())
+        self.assertFalse(hasattr(self.owner, 'fusion_history_button'))
         graph = self.owner.action_manager.parametric_graph
         self.assertEqual([step.kind for step in graph.features], ['frozen_body'])
 
@@ -299,6 +300,65 @@ class CloudDocumentTest(TestCase):
         return export_history_f3d(graph.latest_solid, self.root / 'gear.f3d', graph=graph).read_bytes()
 
     @skipUnless(_executable().is_file(), 'Requires local cadmpeg')
+    def test_verified_steps_remain_read_only_when_native_solid_check_fails(self):
+        from UI.main.fusion_source_history import FusionSourceHistory
+        data = self.leaf()
+        with patch('UI.model.f3d_import._verify', side_effect=ValueError('unsupported solid')):
+            doc = self.open_design(data, 'f3d')
+        self.assertIn('read-only', self.page.message.text())
+        graph = self.owner.action_manager.parametric_graph
+        self.assertEqual([step.kind for step in graph.features], ['frozen_body'])
+        self.assertEqual(doc.state['timeline'], dict(entries=[], cursor=0))
+        button = self.owner.fusion_history_button
+        self.assertTrue(button.isVisible())
+        button.click()
+        self.app.processEvents()
+        dialog = self.app.activeModalWidget()
+        self.assertIsInstance(dialog, FusionSourceHistory)
+        try:
+            table = dialog.table
+            self.assertEqual([table.item(i, 1).text() for i in range(3)], ['Plane', 'Profile', 'Pad'])
+            self.assertEqual(table.item(2, 2).text(), 'Extrude')
+            self.assertFalse(table.item(2, 1).flags() & QtCore.Qt.ItemIsEditable)
+            dialog.search.setText('extrude')
+            self.assertTrue(table.isRowHidden(0))
+            self.assertFalse(table.isRowHidden(2))
+            self.assertEqual(table.item(2, 0).text(), '3')
+        finally:
+            dialog.reject()
+        self.assertIs(self.owner.action_manager.parametric_graph, graph)
+        self.assertFalse(doc.dirty)
+        self.assertTrue(self.docs.new())
+        self.assertTrue(button.isHidden())
+        self.docs.tabs.setCurrentIndex(0)
+        self.assertTrue(button.isVisible())
+
+    @skipUnless(_executable().is_file(), 'Requires local cadmpeg')
+    def test_native_timeline_keeps_editable_ids_and_source_excludes_added_support_plane(self):
+        from UI.main.timeline_widget import TimelineList
+        source = _BUILD / 'Fusion-native.f3d'
+        if not source.is_file():
+            self.skipTest('No local native example')
+        owner = self.owner
+        widget = owner.timeline_widget = TimelineList()
+        self.addCleanup(widget.deleteLater)
+        owner.update_timeline_controls = Mock()
+        doc = self.open_design(source.read_bytes(), 'f3d')
+        graph = owner.action_manager.parametric_graph
+        group, = doc.fusion_history
+        self.assertEqual([step.kind for step in group.steps], ['planar_sketch', 'extrude'])
+        self.assertEqual([step.name for step in group.steps], [f.name for f in graph.features[1:]])
+        with patch('UI.main.heal_process.prewarm'):
+            owner.refresh_timeline()
+        self.assertEqual(widget.count(), 1 + len(graph.features))
+        self.assertEqual([widget.item(i).data(QtCore.Qt.UserRole) for i in range(1, widget.count())],
+                         [f.id for f in graph.features])
+        self.assertEqual(widget.currentRow(), len(graph.features))
+        self.docs.close(0)
+        owner.refresh_timeline()
+        self.assertTrue(owner.fusion_history_button.isHidden())
+
+    @skipUnless(_executable().is_file(), 'Requires local cadmpeg')
     def test_native_f3d_edit_and_two_saves_only_version_the_new_fcad(self):
         doc = self.open_design(self.leaf(), 'f3d')
         original = self.owner.action_manager.parametric_graph
@@ -325,6 +385,9 @@ class CloudDocumentTest(TestCase):
         other = POSE.copy()
         other[3] += 3
         doc = self.open_design(archive(assembly(self.leaf(), [POSE, other])), 'f3z')
+        group, = doc.fusion_history
+        self.assertEqual(group.component, 'part')
+        self.assertEqual([s.name for s in group.steps], ['Plane', 'Profile', 'Pad'])
         graph = self.owner.action_manager.parametric_graph
         step, = graph.steps_of_kind('extrude')
         self.install(graph.replacing(replace(step, parameters=step.parameters | dict(distance=8))))
@@ -396,4 +459,6 @@ class CloudDocumentTest(TestCase):
         self.wait()
         self.assertEqual(self.docs.current.fusion.member, 'part.f3d')
         self.assertEqual(self.docs.current.fusion.name, 'part.fcad')
+        group, = self.docs.current.fusion_history
+        self.assertEqual([s.kind for s in group.steps], ['datum_plane', 'planar_sketch', 'extrude'])
         self.team.publish.assert_not_called()

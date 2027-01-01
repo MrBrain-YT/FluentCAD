@@ -114,6 +114,13 @@ class FusionSession:
             self.sign_out()
             raise fusion_oauth.OAuthError(_EXPIRED)
 
+    def preview_token(self, *, renew=False):
+        """Parallel thumbnails may use a live grant, never rotate the refresh token."""
+        token = self._access
+        if not token or renew or monotonic() >= self._renew_at:
+            raise fusion_oauth.OAuthError(_EXPIRED)
+        return token
+
     def access_token(self, *, renew=False):
         if not self._access or renew or monotonic() >= self._renew_at:
             self._renew(lambda: False)

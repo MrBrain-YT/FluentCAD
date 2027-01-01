@@ -3,8 +3,16 @@
 Allow uniquely identifiable vertices, edges and planar faces to survive edits
 that change the number of neighboring subshapes.
 """
+from contextvars import ContextVar
+
 import build123d as cad
 import numpy as np
+from OCP.TopAbs import TopAbs_FACE
+from OCP.TopExp import TopExp
+from OCP.TopTools import TopTools_IndexedMapOfShape
+
+from UI.model.display_topology import IndexedElements, indexed_faces
+from UI.model.step_visibility import solid_bounds
 
 
 def _entities(shape, kind):
@@ -14,8 +22,12 @@ def _entities(shape, kind):
     raise ValueError('Reference must identify a face, edge or vertex.')
 
 
+def _solid_bounds(solid):
+    return cad.BoundBox(solid_bounds(solid.wrapped))
+
+
 def _frame(shape):
-    box = shape.bounding_box()
+    box = _solid_bounds(shape) if isinstance(shape, cad.Solid) and shape.wrapped is not None else shape.bounding_box()
     minimum = np.array([box.min.X, box.min.Y, box.min.Z], dtype=float)
     maximum = np.array([box.max.X, box.max.Y, box.max.Z], dtype=float)
     span = maximum - minimum
@@ -100,6 +112,10 @@ def _descriptor(frame, item, kind):
     return result
 
 
+# The isolated extrusion worker builds and resolves a reference on the same
+# immutable stock. Only reuse that lookup when both identities agree.
+preview_references = ContextVar('preview_references', default=None)
+
 
 class GeometryReferenceBatch:
     """One ephemeral geometry lookup for one unchanged native shape.
@@ -118,10 +134,21 @@ class GeometryReferenceBatch:
         self._kinds = {}
         self._centers = {}
         self._ends = {}
+        self._owners = {}
+        self._assembly_indices = {}
+
+    @classmethod
+    def for_profile(cls, shape):
+        batch = preview_references.get()
+        return batch if batch is not None and batch.shape is shape else cls(shape)
 
     def entities(self, kind):
         if kind not in self._entities_by_kind:
-            self._entities_by_kind[kind] = _entities(self.shape, kind)
+            if (kind == 'face' and isinstance(self.shape, cad.Compound)
+                    and self.shape.wrapped is not None and self.shape.wrapped.NbChildren() >= 8):
+                self._entities_by_kind[kind] = indexed_faces(self.shape)
+            else:
+                self._entities_by_kind[kind] = _entities(self.shape, kind)
         return self._entities_by_kind[kind]
 
     def bodies(self):
@@ -135,6 +162,38 @@ class GeometryReferenceBatch:
             body = self.bodies()[index]
             self._scopes[key] = GeometryReferenceBatch(body.located(cad.Location()) if local_frame else body)
         return self._scopes[key]
+
+    def owns(self, index, kind, candidate):
+        # Test native identity without creating Python wrappers for every
+        # face in all the unrelated components of a large assembly.
+        if kind == 'face' and (index, False) not in self._scopes and isinstance(candidate, cad.Face):
+            faces = TopTools_IndexedMapOfShape()
+            TopExp.MapShapes_s(self.bodies()[index].wrapped, TopAbs_FACE, faces)
+            return faces.Contains(candidate.wrapped)
+        return any(item.is_same(candidate) for item in self.body_scope(index, False).entities(kind))
+
+    def owners(self, kind, index):
+        key = kind, index
+        if key not in self._owners:
+            candidate = self.entities(kind)[index]
+            self._owners[key] = tuple(i for i in range(len(self.bodies())) if self.owns(i, kind, candidate))
+        return self._owners[key]
+
+    def assembly_index(self, body_index, kind, local_index):
+        # Resolution still checks names, topology, descriptors and witnesses
+        # on every call. Only this last native identity lookup is invariant.
+        key = body_index, kind, local_index
+        if key not in self._assembly_indices:
+            item = self.body_scope(body_index, False).entities(kind)[local_index]
+            entities = self.entities(kind)
+            if isinstance(entities, IndexedElements):
+                indices = [i for i, candidate in enumerate(entities.shapes) if candidate.IsSame(item.wrapped)]
+            else:
+                indices = [i for i, candidate in enumerate(entities) if candidate.is_same(item)]
+            if len(indices) != 1:
+                raise GeometryReferenceUnavailable('Referenced geometry is missing or shared ambiguously.')
+            self._assembly_indices[key] = indices[0]
+        return self._assembly_indices[key]
 
     def frame(self):
         if self._normalization is None:
@@ -182,11 +241,9 @@ def make_reference(feature_id, shape, kind, index, body_names=None, *, body_fram
     if type(index) is not int or not 0 <= index < len(candidates):
         raise ValueError('Invalid geometry index.')
     if body_names is not None:
-        bodies = lookup.bodies()
-        owners = [(i, body) for i, body in enumerate(bodies)
-                  if any(candidate.is_same(candidates[index]) for candidate in lookup.body_scope(i, False).entities(kind))]
+        owners = lookup.owners(kind, index)
         if len(owners) == 1:
-            body_index, body = owners[0]
+            body_index = owners[0]
             name = body_names[body_index] if body_index < len(body_names) else None
             if name is not None and list(body_names).count(name) == 1:
                 local = lookup.body_scope(body_index, False).entities(kind)
@@ -248,7 +305,6 @@ def resolve_reference(reference, shape, feature_id, tolerance=0.05, body_names=N
         bodies = lookup.bodies()
         if len(matches) != 1 or matches[0] >= len(bodies):
             raise GeometryReferenceUnavailable('Referenced body is missing or ambiguous after rebuild.')
-        body = bodies[matches[0]]
         local = reference.get('local')
         if not isinstance(local, dict) or local.get('kind') != kind or local.get('version') != 2:
             raise ValueError('Invalid body-local geometry reference.')
@@ -265,11 +321,7 @@ def resolve_reference(reference, shape, feature_id, tolerance=0.05, body_names=N
             raise GeometryReferenceUnavailable(f'{kind.title()} of body {name}: {exc}') from exc
         except ValueError as exc:
             raise ValueError(f'{kind.title()} of body {name}: {exc}') from exc
-        item = lookup.body_scope(matches[0], False).entities(kind)[index]
-        indices = [i for i, candidate in enumerate(entities) if candidate.is_same(item)]
-        if len(indices) != 1:
-            raise GeometryReferenceUnavailable('Referenced geometry is missing or shared ambiguously.')
-        return indices[0]
+        return lookup.assembly_index(matches[0], kind, index)
     if version not in (1, 2):
         raise ValueError('Unsupported geometry reference version.')
     changed = version == 2 and reference.get('topology') != lookup.topology()

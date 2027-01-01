@@ -46,6 +46,10 @@ def _solid(path):
     else:
         part = import_iges_body(path)
         title, brep, count = 'Import IGES', encode_body(part), len(part.solids())
+    return verified_import_graph(title, brep, count)
+
+
+def verified_import_graph(title, brep, count):
     graph = FeatureGraph([Feature.create(title, 'frozen_body', {'brep': brep})])
     bodies = graph.latest_solid.solids()
     if (not bodies or len(bodies) != count

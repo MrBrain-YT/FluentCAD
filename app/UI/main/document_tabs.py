@@ -644,6 +644,7 @@ class Documents:
         document.file_revision = _tracked_revision(document.path)
         document.state = state
         owner.recovery.saved()
+        self.refresh_project_lists()
         self.refresh()
         return True
 

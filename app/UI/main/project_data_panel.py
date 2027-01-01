@@ -14,7 +14,9 @@ from UI.main.portable_project_dialog import _review as review_portable_package
 from UI.main.project_drag_preview import ProjectDragCard, ProjectThumbnails
 from UI.main.project_panel_ui import (
     PANEL_STYLE, PINNED_ROLE, ConnectionButton, ProjectMark, ProjectRowDelegate, LessonsButton, rule,
+    MODIFIED_ROLE, VERSION_ROLE, version_date,
 )
+from UI.model import local_versions
 from UI.main.workspace_controls import chrome_button
 from UI.main.project_workspaces import ExampleWorkspace, new_project_file, project_filename, rename_project_file, trash_project_file
 from UI.model.offline_linked_copy import review_linked_offline_copy, write_linked_offline_copy
@@ -215,7 +217,7 @@ class ProjectFileList(QtWidgets.QListWidget):
 class ProjectDataPanel(QtWidgets.QFrame):
     VISIBLE_SETTING = 'layout/data_panel_visible'
     WIDTH_SETTING = 'layout/data_panel_width'
-    DEFAULT_WIDTH = 256
+    DEFAULT_WIDTH = 324
     MIN_WIDTH = 210
     MAX_WIDTH = 560
     MIN_WORKSPACE_WIDTH = 380
@@ -272,6 +274,7 @@ class ProjectDataPanel(QtWidgets.QFrame):
         body.setObjectName('projectDataContent')
         scroll.setWidget(body)
         self.scroll = scroll
+        self.history = None
         layout.addWidget(scroll, 1)
         layout = QtWidgets.QVBoxLayout(body)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -294,6 +297,7 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.source_label.setBuddy(self.workspace)
         workspace_row.addWidget(self.source_label)
         workspace_row.addWidget(self.workspace, 1)
+        layout.addLayout(workspace_row)
         if self.project_offline:
             self.workspace.setCurrentIndex(self.workspace.findData('offline'))
         self.folder = QtWidgets.QLabel()
@@ -328,7 +332,6 @@ class ProjectDataPanel(QtWidgets.QFrame):
         shared_controls.addWidget(self.shared_import, 1)
         layout.addWidget(self.shared_actions)
         self.shared_actions.hide()
-        layout.addLayout(workspace_row)
         self.fusion_page = None
         self.local_page = QtWidgets.QWidget()
         self.source_layout = layout
@@ -415,6 +418,7 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.projects.setMinimumHeight(116)
         self.projects.setAccessibleName('Projects in the selected workspace')
         self.projects.setItemDelegate(ProjectRowDelegate(self.projects))
+        self.projects.itemDelegate().history.connect(self.show_history)
         self.projects.setUniformItemSizes(True)
         self.projects.setMouseTracking(True)
         self.projects.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
@@ -521,6 +525,18 @@ class ProjectDataPanel(QtWidgets.QFrame):
         if self.settings is not None:
             self.settings.setValue(self.WIDTH_SETTING, self.preferred_width)
 
+    def show_history(self, item, cloud=None):
+        if self.history is None:
+            from UI.main.project_history import ProjectHistory
+            self.history = ProjectHistory(self)
+            self.layout().addWidget(self.history, 1)
+        self.history.inspect(item, cloud)
+
+    def hideEvent(self, event):
+        if self.history and not event.spontaneous():
+            self.history.back()
+        super().hideEvent(event)
+
     def showEvent(self, event):
         super().showEvent(event)
         parent = self.parentWidget()
@@ -626,6 +642,8 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.workspace.setCurrentIndex(self.workspace.findData(target))
 
     def _workspace_changed(self):
+        if self.history:
+            self.history.back()
         self.workspace_epoch += 1
         if self._lesson_return is not None:
             self._restore_project_search()
@@ -660,6 +678,8 @@ class ProjectDataPanel(QtWidgets.QFrame):
                                      else self.workspace.currentData())
             if self.fusion_page:
                 self.fusion_page.disconnect_account()
+        if self.history:
+            self.history.back()
         self.project_offline = enabled
         self.workspace_epoch += 1
         self.shared_refresh.stop()
@@ -1469,6 +1489,7 @@ class ProjectDataPanel(QtWidgets.QFrame):
 
     def _refresh_labels(self, language, lessons):
         russian = getattr(language, 'locale', '') == 'Russian'
+        self.projects.itemDelegate().history_hint = 'История версий' if russian else 'Version history'
         title = 'Учебные проекты' if russian else 'Tutorial projects'
         self.guide_button.setText('Пошаговая инструкция' if russian else 'Step-by-step guide (RU)')
         button = self.lessons_button
@@ -1625,6 +1646,18 @@ class ProjectDataPanel(QtWidgets.QFrame):
                 item.setData(_GUIDE_ROLE, notes)
             item.setData(QtCore.Qt.UserRole, path)
             item.setData(PINNED_ROLE, path in pinned_paths)
+            if can_pin and project.suffix.lower() == '.fcad':
+                try:
+                    modified = project.lstat().st_mtime
+                except OSError:
+                    pass
+                else:
+                    number = local_versions.current_number(project)
+                    item.setData(VERSION_ROLE, number)
+                    item.setData(MODIFIED_ROLE, version_date(modified))
+                    item.setData(QtCore.Qt.AccessibleTextRole, f'{title} · V{number} · Alt+Enter')
+                    if self.history and self.history.source == path and self.history.revisions:
+                        self.history.saved(number)
             if shared and project.suffix.casefold() == PACKAGE_SUFFIX:
                 tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
                 item.setText(f"{title} · {tr('Shared package')}")

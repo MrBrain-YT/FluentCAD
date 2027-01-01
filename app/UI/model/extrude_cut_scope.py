@@ -69,6 +69,11 @@ def scoped_boolean(base, tool, indices, operation, *, label='Extrude'):
     if not tools or operation == 'intersect' and len(tools) != 1:
         raise ValueError(f'The {noun} needs a valid solid tool.')
     bounds = tuple(item.bounding_box() for item in tools)
+    if len(candidates) >= 8:
+        # Exact bounding_box on a detailed STEP can be more expensive
+        # than the Cut itself. Discard only provably separate bodies.
+        from UI.model.assembly_boolean import possible_intersections
+        candidates = possible_intersections(solids, candidates, tools)
     touched, parts, origins = [], [], []
     for index, original in enumerate(solids):
         applicable = ()
@@ -107,7 +112,8 @@ def scoped_boolean(base, tool, indices, operation, *, label='Extrude'):
         raise ValueError(f'The {noun} would remove every solid in the document.')
     result = cad.Part(parts)
     output = result.solids()
-    if (not result.is_valid or result.volume <= 1e-9 or len(output) != len(parts)
+    from UI.model.assembly_boolean import validate_result
+    if (not validate_result(base, solids, result, output) or result.volume <= 1e-9 or len(output) != len(parts)
             or any(not before.wrapped.IsSame(after.wrapped) for before, after in zip(parts, output, strict=True))):
         raise ValueError(f'The selected {label} boolean could not preserve the resulting body order.')
     return ScopedBoolean(result, tuple(touched), tuple(origins))

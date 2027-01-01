@@ -33,6 +33,7 @@ class NamedVersionDialogTest(unittest.TestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
+        self.enterContext(patch('UI.model.local_versions._root', return_value=self.root / 'history'))
         self.path = self.root / 'Source.fcad'
         self.first = save_box(self.path, 2.)
         self.first_bytes = self.path.read_bytes()

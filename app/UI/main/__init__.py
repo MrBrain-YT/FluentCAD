@@ -1,9 +1,21 @@
+import os
 import sys
 from PySide6 import QtWidgets, QtCore
 
 from UI.graphics_driver import configure_startup_driver
 from .app_icon import MainWindow, application_icon
 from .startup_screen import show_splash_screen
+
+
+def configure_viewport_threads():
+    if (sys.platform == 'win32' and (os.cpu_count() or 1) >= 4
+            and 'VTK_SMP_BACKEND_IN_USE' not in os.environ):
+        # Configure the viewport once, before creating any renderers or
+        # starting jobs. Do not pass this to child processes: their canonical
+        # face normals need the deterministic VTK reduction order.
+        from vtkmodules.vtkCommonCore import vtkSMPTools
+        if vtkSMPTools.GetBackend() == 'Sequential':
+            vtkSMPTools.SetBackend('STDThread')
 
 
 def open_window():
@@ -26,6 +38,7 @@ def open_window():
         import build123d  # Load the kernel before importing the workspace.
         splash.stage(1)
         from UI.main.content import LayoutManager
+        configure_viewport_threads()
         splash.stage(2)
         window = MainWindow()
         window.setWindowTitle('FluentCAD')

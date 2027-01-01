@@ -1,21 +1,15 @@
 """Review one resident STEP and publish a separate native project, without mutating its source."""
+from base64 import b64encode
 from dataclasses import dataclass
-from io import BytesIO
-
-import build123d as cad
-from OCP.IFSelect import IFSelect_RetDone
-from OCP.STEPControl import STEPControl_Reader
 
 from UI.model.feature_graph import Feature, FeatureGraph
-from UI.model.legacy_conversion import encode_body
 from UI.model.shared_external_revision import (
     SharedExternalReview, capture_shared_external, confirm_shared_external, publish_reviewed_external,
 )
-from UI.model.snapshot import save_snapshot
+from UI.model.snapshot import MAX_ENTRY_BYTES, save_snapshot
+from UI.model.step_stream import MAX_SHARED_STEP_BYTES, MAX_SHARED_STEP_SOLIDS, reviewed_brep
 
 
-MAX_SHARED_STEP_BYTES = 32 * 1024 * 1024
-MAX_SHARED_STEP_SOLIDS = 128
 _STALE = 'The STEP source or shared folder changed. Review the import again.'
 
 
@@ -26,28 +20,35 @@ class SharedStepReview(SharedExternalReview):
     feature_title: str
 
 
-def review_shared_step(source, folder):
-    revision, raw = capture_shared_external(
+def capture_step(source, folder):
+    return capture_shared_external(
         source, folder, suffixes=('.step', '.stp'), maximum=MAX_SHARED_STEP_BYTES,
         invalid='Choose a local STEP file.', stale=_STALE)
-    # Read only the reviewed byte stream. Do not run the XCAF assembly-file
-    # importer, which supports resolving separate referenced disk documents.
-    reader = STEPControl_Reader()
-    if reader.ReadStream('reviewed.step', BytesIO(raw)) != IFSelect_RetDone:
-        raise ValueError('Unable to read the STEP file.')
-    roots = reader.NbRootsForTransfer()
-    if not 0 < roots <= MAX_SHARED_STEP_SOLIDS or reader.TransferRoots() != roots:
-        raise ValueError('The STEP file does not contain valid solid geometry.')
-    shape = reader.OneShape()
-    if shape.IsNull():
-        raise ValueError('The STEP file does not contain valid solid geometry.')
-    solid = cad.Compound.cast(shape)
-    count = len(solid.solids())
-    if not 1 <= count <= MAX_SHARED_STEP_SOLIDS or not solid.is_valid:
-        raise ValueError('A shared STEP import supports up to 128 valid solid bodies.')
-    feature_title = f'STEP: {revision.source.stem}'[:128]
-    encoded = encode_body(solid)
+
+
+def confirm_step(revision):
     confirm_shared_external(revision, _STALE)
+
+
+def checked_stream_body(data, count):
+    if not 1 <= count <= MAX_SHARED_STEP_SOLIDS:
+        raise ValueError('A shared STEP import supports up to 128 valid solid bodies.')
+    if len(data) > MAX_ENTRY_BYTES:
+        raise ValueError('Body is too large to convert.')
+    return b64encode(data).decode('ascii'), count
+
+
+def load_staged_stream(path):
+    with path.open('rb') as stream:
+        count = int.from_bytes(stream.read(1))
+        return checked_stream_body(stream.read(MAX_ENTRY_BYTES + 1), count)
+
+
+def review_shared_step(source, folder):
+    revision, raw = capture_step(source, folder)
+    encoded, count = checked_stream_body(*reviewed_brep(raw))
+    feature_title = f'STEP: {revision.source.stem}'[:128]
+    confirm_step(revision)
     return SharedStepReview(revision.source, revision.stamp, revision.digest, revision.folder, count, encoded, feature_title)
 
 

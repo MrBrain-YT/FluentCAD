@@ -243,7 +243,7 @@ def commit_parametric_operation(manager, dialog):
     data = graph.to_data()
     data['features'].append({'id': feature.id, 'name': feature.name, 'kind': feature.kind,
                              'parameters': feature.parameters, 'input_id': feature.input_id, 'suppressed': False})
-    candidate = FeatureGraph.from_data(data)
+    candidate = FeatureGraph.from_data(data, previous=graph)
     if REFERENCED_MOVE in params and feature.id not in candidate.results:
         raise ValueError(candidate.blocked.get(feature.id, 'The referenced Move could not be rebuilt.'))
     manager.install_parametric_graph(candidate)

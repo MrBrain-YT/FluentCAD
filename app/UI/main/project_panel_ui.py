@@ -7,6 +7,18 @@ from UI.main.icons import tool_icon
 
 
 PINNED_ROLE = QtCore.Qt.UserRole + 1
+VERSION_ROLE = QtCore.Qt.UserRole + 20
+MODIFIED_ROLE = QtCore.Qt.UserRole + 21
+
+
+def version_date(value):
+    if not value:
+        return ''
+    if isinstance(value, str):
+        date = QtCore.QDateTime.fromString(value, QtCore.Qt.ISODate).toLocalTime()
+    else:
+        date = QtCore.QDateTime.fromSecsSinceEpoch(int(value))
+    return date.toString('dd.MM.yyyy   HH:mm')
 
 
 PANEL_STYLE = """
@@ -52,7 +64,13 @@ PANEL_STYLE = """
         background: transparent; border-color: transparent;
     }
     #projectDataEmpty { padding: 14px 0; }
-    #projectDataList { outline: none; }
+    #projectDataList, #projectHistoryList { outline: none; border: none; background: transparent; }
+    #projectHistoryTitle { font-weight: bold; font-size: 15px; }
+    #projectHistoryBack { border: none; background: transparent; color: palette(link); text-align: left; }
+    #projectHistoryBack:hover { background: palette(alternate-base); }
+    #projectHistoryOpen { background: palette(highlight); color: palette(highlighted-text);
+                          border-color: palette(highlight); font-weight: bold; padding: 7px; }
+    #projectHistoryOpen:disabled { background: palette(button); color: palette(placeholder-text); }
 """
 
 
@@ -179,14 +197,66 @@ class LessonsButton(PanelButton):
 
 
 class ProjectRowDelegate(QtWidgets.QStyledItemDelegate):
-    """Use one selection, preview and title for both single- and two-line rows."""
+    """The version badge is a separate hit target, never a document activation."""
+
+    history = QtCore.Signal(object)
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.history_hint = 'Version history'
+        parent.setMouseTracking(True)
+        parent.viewport().installEventFilter(self)
+        self.pressed = None
+        self.shortcut = QtGui.QShortcut(QtGui.QKeySequence('Alt+Return'), parent)
+        self.shortcut.setContext(QtCore.Qt.WidgetShortcut)
+        self.shortcut.activated.connect(self._current_history)
+
+    def _current_history(self):
+        item = self.parent().currentItem()
+        if item and item.data(VERSION_ROLE) is not None:
+            self.history.emit(item)
+
+    @staticmethod
+    def badge(rect, metrics, number):
+        width = metrics.horizontalAdvance('V' + str(number or '–')) + 28
+        height = metrics.height() + 8
+        return QtCore.QRect(rect.right() - width - 6, rect.center().y() + 1, width, height)
+
+    def eventFilter(self, watched, event):
+        if event.type() in (QtCore.QEvent.ToolTip, QtCore.QEvent.MouseMove, QtCore.QEvent.MouseButtonPress,
+                            QtCore.QEvent.MouseButtonDblClick, QtCore.QEvent.MouseButtonRelease):
+            view, pos = self.parent(), event.pos() if event.type() == QtCore.QEvent.ToolTip else event.position().toPoint()
+            item = view.itemAt(pos)
+            hit = (item is not None and (number := item.data(VERSION_ROLE)) is not None
+                   and self.badge(view.visualItemRect(item), view.fontMetrics(), number).contains(pos))
+            if event.type() == QtCore.QEvent.ToolTip:
+                if hit:
+                    QtWidgets.QToolTip.showText(event.globalPos(), self.history_hint + '   Alt+Enter', view)
+                    return True
+            elif event.type() == QtCore.QEvent.MouseMove:
+                watched.setCursor(QtCore.Qt.PointingHandCursor if hit else QtCore.Qt.ArrowCursor)
+            elif event.button() == QtCore.Qt.LeftButton:
+                if event.type() == QtCore.QEvent.MouseButtonRelease:
+                    pressed, self.pressed = self.pressed, None
+                    if pressed is not None:
+                        if hit and item is pressed:
+                            view.setCurrentItem(item)
+                            self.history.emit(item)
+                        return True
+                elif hit:
+                    self.pressed = item
+                    return True
+                else:
+                    self.pressed = None
+        return super().eventFilter(watched, event)
 
     def sizeHint(self, option, index):
-        return QtCore.QSize(1, max(58, option.fontMetrics.height() * 2 + 20))
+        return QtCore.QSize(1, max(74, option.fontMetrics.height() * 2 + 24))
 
     def paint(self, painter, option, index):
         painter.save()
         rect, palette = option.rect, option.palette
+        painter.setClipRect(rect, QtCore.Qt.IntersectClip)
         accent = palette.link().color()
         selected = option.state & QtWidgets.QStyle.State_Selected
         if selected:
@@ -200,28 +270,60 @@ class ProjectRowDelegate(QtWidgets.QStyledItemDelegate):
         painter.setPen(_tint(palette.mid().color(), 135))
         painter.drawLine(rect.bottomLeft(), rect.bottomRight())
 
-        preview = QtCore.QRect(rect.x() + 8, rect.center().y() - 21, 44, 44)
+        compact = rect.width() < 220
+        width, height = (44, 44) if compact else (62, 56)
+        preview = QtCore.QRect(rect.x() + 7, rect.center().y() - height // 2, width, height)
         painter.fillRect(preview, palette.base())
         _grid(painter, preview, accent)
-        index.data(QtCore.Qt.DecorationRole).paint(painter, preview.adjusted(1, 1, -1, -1))
+        painter.setPen(_tint(palette.mid().color(), 160))
+        painter.drawRect(preview.adjusted(0, 0, -1, -1))
+        icon = index.data(QtCore.Qt.DecorationRole)
+        if not icon or icon.isNull():
+            from UI.main.icons import chrome_icon
+            kind = getattr(index.data(QtCore.Qt.UserRole), 'kind', '')
+            icon = chrome_icon('box' if kind == 'designs' else 'document', palette)
+            icon.paint(painter, QtCore.QRect(preview.center() - QtCore.QPoint(13, 13), QtCore.QSize(26, 26)))
+        else:
+            icon.paint(painter, preview.adjusted(2, 2, -2, -2))
 
         name, _, folder = index.data().partition('\n')
-        text = rect.adjusted(61, 0, -7, 0)
+        number = index.data(VERSION_ROLE)
+        detail = index.data(MODIFIED_ROLE) or folder
+        text = rect.adjusted(width + (13 if compact else 18), 0, -7, 0)
+        lower = QtCore.QRect(text)
+        gap = (option.fontMetrics.height() + 8) // 2 if detail or number is not None else 0
         if index.data(PINNED_ROLE):
             name = name.removeprefix('★  ')
-            tool_icon('pin').paint(painter, QtCore.QRect(text.right() - 16, rect.center().y() - 8, 16, 16))
+            tool_icon('pin').paint(painter, QtCore.QRect(text.right() - 16, rect.center().y() - gap - 8, 16, 16))
             text.adjust(0, 0, -22, 0)
         flags = QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter | QtCore.Qt.TextSingleLine
         font = QtGui.QFont(option.font)
         font.setBold(True)
         painter.setFont(font)
         painter.setPen(palette.text().color())
-        gap = (option.fontMetrics.height() + 3) // 2 if folder else 0
         title = painter.fontMetrics().elidedText(name, QtCore.Qt.ElideMiddle, text.width())
         painter.drawText(text.translated(0, -gap), flags, title)
-        if folder:
-            painter.setFont(option.font)
+        painter.setFont(option.font)
+        if number is not None:
+            chip = self.badge(rect, option.fontMetrics, number)
+            lower.setRight(chip.left() - 6)
+            painter.setRenderHint(QtGui.QPainter.Antialiasing)
+            painter.setBrush(_tint(accent, 24))
+            painter.setPen(_tint(accent, 110))
+            painter.drawRoundedRect(chip.adjusted(0, 0, -1, -1), 3, 3)
+            painter.setPen(accent)
+            painter.drawText(chip.adjusted(7, 0, 0, 0), flags, 'V' + str(number or '–'))
+            x, y = chip.right() - 10, chip.center().y()
+            painter.setPen(QtGui.QPen(accent, 1.4))
+            painter.drawPolyline([QtCore.QPoint(x - 3, y - 1), QtCore.QPoint(x, y + 2),
+                                  QtCore.QPoint(x + 3, y - 1)])
+        if detail:
             painter.setPen(palette.placeholderText().color())
-            path = option.fontMetrics.elidedText(folder, QtCore.Qt.ElideLeft, text.width())
-            painter.drawText(text.translated(0, gap), flags, path)
+            if index.data(MODIFIED_ROLE) and detail[2:3] == '.' and detail[5:6] == '.':
+                for shorter in (detail[:10], detail[:6] + detail[8:10], detail[:5]):
+                    if option.fontMetrics.horizontalAdvance(detail) > lower.width():
+                        detail = shorter
+            mode = QtCore.Qt.ElideRight if number is not None else QtCore.Qt.ElideLeft
+            painter.drawText(lower.translated(0, gap), flags,
+                             option.fontMetrics.elidedText(detail, mode, lower.width()))
         painter.restore()

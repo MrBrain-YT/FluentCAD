@@ -3,7 +3,10 @@ from PySide6 import QtCore, QtWidgets
 import build123d as cad
 import numpy as np
 import pyvista as pv
-from UI.model.ModelConverter import b123d_to_pro_mesh
+from OCP.TopAbs import TopAbs_FACE
+from OCP.TopExp import TopExp_Explorer
+from OCP.TopoDS import TopoDS
+from UI.model.ModelConverter import b123d_to_pro_mesh, DisplayMesh
 from UI.main.expression_spinbox import ExpressionSpinBox
 from UI.main.extrude_drag_preview import ExtrudeDragPreview
 from UI.main.move_display_preview import MoveDisplayPreview, translation_for_new_pivot
@@ -29,16 +32,26 @@ from UI.main.operation_fields import OperationType, SelectionInput, compact_form
 
 def body_scope_menu(manager, changed):
     part = getattr(manager, 'current_part', None)
-    if part is None or not callable(getattr(part, 'solids', None)) or len(part.solids()) < 2:
+    if part is None or not callable(getattr(part, 'solids', None)):
         return None
-    solids, faces = list(part.solids()), list(part.faces())
+    solids = list(part.solids())
+    if len(solids) < 2:
+        return None
+    # Keep the first local face as the persisted body reference. A nested
+    # solid.faces() inside a global face search rebuilt the entire local
+    # topology hundreds of thousands of times on large STEP assemblies.
+    faces = manager._body_faces if getattr(manager, '_pick_part', None) is part else part.faces()
+    face_ids = {face: i for i, face in enumerate(faces)}
     button = QtWidgets.QToolButton()
     button.setText('All bodies (choose…)')
     button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
     menu = QtWidgets.QMenu(button)
     button.setMenu(menu)
     for index, solid in enumerate(solids):
-        body_face = next(i for i, face in enumerate(faces) if face.is_same(solid.faces()[0]))
+        first = TopExp_Explorer(solid.wrapped, TopAbs_FACE)
+        if not first.More():
+            raise ValueError('The selected body has no faces.')
+        body_face = face_ids[cad.Face(TopoDS.Face_s(first.Current()))]
         action = menu.addAction(f'Body {index + 1}')
         action.setData(body_face)
         action.setCheckable(True)
@@ -46,11 +59,16 @@ def body_scope_menu(manager, changed):
     return button
 
 
-def chosen_body_faces(manager, button):
+def chosen_body_indices(button):
     if button is None:
-        return None
+        return []
     indices = [action.data() for action in button.menu().actions() if action.isChecked()]
     button.setText(f'{len(indices)} selected' if indices else 'All bodies (choose…)')
+    return indices
+
+
+def chosen_body_faces(manager, button):
+    indices = chosen_body_indices(button)
     return [manager.operation_geometry_selection('face', index) for index in indices] if indices else None
 
 
@@ -117,6 +135,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.result_shape = None
         self._distance_dragging = self._distance_drag_dirty = False
         self._distance_guide = self._distance_guide_key = self._distance_body_opacity = None
+        self._cached_guide = None
         self._thin_basis = self._thin_basis_key = None
         self._handle_frame = None
         self._face_stock_opacity = None
@@ -436,13 +455,13 @@ class ExtrudeDialog(QtWidgets.QDialog):
         return {name: expression for name in names
                 if (expression := getattr(self, name).stored_expression()) is not None}
 
-    def feature_options(self):
-        options = self.extrusion_options()
+    def feature_options(self, *, include_review=True, defer_affected=False):
+        options = self.extrusion_options(defer_affected=defer_affected)
         if self.operation.currentData() == 'new_component':
             options['component_result_name'] = self.component_name.text()
         if (context := getattr(self, 'component_context', None)) is not None:
             options['component_context'] = context
-        if (scope := self._active_body_policy()) is not None:
+        if include_review and (scope := self._active_body_policy()) is not None:
             operation, mode = scope
             if not self._reviewed_scope_ids:
                 raise ValueError('Preview and review the bodies affected by this extrusion first.')
@@ -467,6 +486,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
 
     def request_preview(self, *args):
         """Coalesce rapid field and drag events without committing an old result."""
+        self._stop_background_preview()
         if getattr(self, '_distance_dragging', False):
             self._distance_drag_dirty = True
             self.result_shape = None
@@ -516,6 +536,9 @@ class ExtrudeDialog(QtWidgets.QDialog):
     def update_distance_drag_preview(self):
         if not (self._distance_dragging and self._distance_drag_dirty):
             return
+        self._show_distance_guide()
+
+    def _show_distance_guide(self):
         plotter = self.manager.plotter
         if 'extrude_preview' in plotter.actors:
             plotter.remove_actor('extrude_preview', render=False)
@@ -533,7 +556,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
             self.message.setText('Release to update the exact result.')
             return
         limits = self._distance_guide_range()
-        if limits is None or self._handle_frame is None or self.picking_geometry:
+        if limits is None or self._handle_frame is None or self.handle is None or self.picking_geometry:
             self._clear_distance_guide()
             self.message.setText('Release to update the exact preview.')
             return
@@ -550,11 +573,18 @@ class ExtrudeDialog(QtWidgets.QDialog):
             self.message.setText('Release to update the exact preview.')
             return
         key = (tuple(id(face) for face in faces), tuple(handle.normal), tuple(handle.anchor), operation)
-        if key != self._distance_guide_key:
+        if self._distance_guide is None or key != self._distance_guide_key:
             self._clear_distance_guide()
-            self._distance_guide_key = key
             try:
-                self._distance_guide = ExtrudeDragPreview(plotter, faces, handle.normal, handle.anchor, operation)
+                # Numeric edits and the transition from dragging to exact
+                # preview need the same unit prism. Only its transform changes.
+                if self._cached_guide is not None and key == self._cached_guide[0]:
+                    guide = self._cached_guide[1]
+                    guide.reopen()
+                else:
+                    guide = ExtrudeDragPreview(plotter, faces, handle.normal, handle.anchor, operation)
+                self._cached_guide = key, guide
+                self._distance_guide_key, self._distance_guide = key, guide
             except (ValueError, RuntimeError):
                 self.message.setText('Release to update the exact preview.')
                 return
@@ -608,12 +638,21 @@ class ExtrudeDialog(QtWidgets.QDialog):
             return  # A guide is not an exact result; finish the gesture first.
         self.flush_preview()
         if self.result_shape is not None:
-            super().accept()
+            # Clearing the transient tool, replacing the stock and updating
+            # the browser all run synchronously in the finished handlers.
+            if (prepared := getattr(self, 'prepared_display', None)) is not None:
+                from UI.main.geometry_jobs import install_display
+                with install_display(self.manager.plotter, prepared):
+                    super().accept()
+            else:
+                super().accept()
 
     def update_preview(self, *args):
         if self._distance_dragging:
             self.request_preview()
             return
+        self._stop_background_preview()
+        self._clear_distance_guide()
         is_distance = self.extent.currentData() == 'distance'
         to_object = self.extent.currentData() == 'to_object'
         use_plane = self.target.currentData() == 'plane'
@@ -662,7 +701,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.form.setRowVisible(self.intersect_scope_mode, active is self.intersect_scope_mode)
         self.form.setRowVisible(self.cut_scope_note, active is not None)
         if active is not None:
-            active.setEnabled(not chosen_body_faces(self.manager, self.affected))
+            active.setEnabled(not chosen_body_indices(self.affected))
         self.distance.setEnabled(is_distance)
         self.offset.setEnabled(use_offset)
         self.taper.setEnabled(is_distance)
@@ -672,7 +711,12 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self._update_profile_count()
         self._sync_geometry_pickers()
         self._restore_face_stock()
+        if self._start_background_preview():
+            return
         self._update_common_preview(discard_stale=True, waiting=self._waiting_for_distance())
+        self._finish_extrusion_preview()
+
+    def _finish_extrusion_preview(self):
         if (self._result_preview_enabled() and self._face_profile_mode()
                 and not self.picking_geometry and not self.show_changes.isChecked()):
             if (body := self.preview_body()) is not None and self.result_shape is not None:
@@ -683,6 +727,187 @@ class ExtrudeDialog(QtWidgets.QDialog):
                 body.SetVisibility(getattr(self, '_body_original_visibility', True))
         self._sync_profile_handle()
         self._finish_preview()
+
+    def _stop_background_preview(self, *, interrupt=False):
+        if (job := getattr(self, '_geometry_job', None)) is not None:
+            self._geometry_job = None
+            if interrupt:
+                from UI.main.geometry_jobs import process
+                process.interrupt(job.cancel)
+            else:
+                job.cancel.set()
+
+    def _profile_inputs(self):
+        if self.thin.isChecked() and self.curves:
+            return dict(picks=[])  # The curve chain is already in the options.
+        records = [self.manager.profiles[i] for i in self.indices]
+        anchors = [tuple(map(float, r['pick_point'])) if r.get('pick_point') is not None else None
+                   for r in records]
+        if self._face_profile_mode():
+            return dict(picks=[(int(r['face_index']), a) for r, a in zip(records, anchors)])
+        if self.manager.parametric_graph is not None:
+            if any(not r.get('sketch_id') or r.get('temporary') for r in records):
+                raise ValueError('Select profiles from sketches or planar faces, not both.')
+            return dict(sketch_picks=[(r['sketch_id'], int(r.get('profile_index', 0)), a)
+                                      for r, a in zip(records, anchors)])
+        normal = self.manager.extrusion_profile_normal(self.indices[0])
+        return dict(profile_faces=[r['face'] for r in records], normal=tuple(map(float, normal)))
+
+    def _background_inputs(self):
+        picks = self._profile_inputs()
+        args = self.extrusion_arguments()[1:]
+        options = (self.feature_options(include_review=False, defer_affected=True)
+                   if self.manager.parametric_graph is not None else self.extrusion_options())
+        scope = self._active_body_policy()
+        return picks, args, options, (*scope, self._scope_candidate_ids(*scope)) if scope is not None else None
+
+    def _start_background_preview(self):
+        from UI.model.cad_pick_locator import DENSE_CELLS
+        history = getattr(self, 'history_operation', None)
+        if (getattr(self.manager, '_dense_extrude', False)
+                and (history is None or self.manager._canonical_body_mesh is None)):
+            # Wait for the saved controls and the source display. Constructor
+            # defaults are not an extrusion the user asked to evaluate.
+            self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(False)
+            return True
+        if (type(self) is not ExtrudeDialog or self.picking_geometry or self._waiting_for_distance()
+                or not (self.indices or self.thin.isChecked() and self.curves)
+                or self.component_review is not None or getattr(self, 'component_context', None) is not None
+                or getattr(self.manager, 'active_component_occurrence', None) is not None
+                or self.operation.currentData() == 'new_component'
+                or self.curves and self.manager.parametric_graph is None
+                or getattr(self.manager, 'marker_edit', None) is not None):
+            return False
+        previous = getattr(self.manager, 'reusable_display', lambda: None)()
+        if previous is None or previous[1].n_cells < DENSE_CELLS:
+            return False
+        part, mesh = previous
+        graph = self.manager.parametric_graph
+        if graph is not None and graph.latest_solid is not part:
+            return False
+        token = getattr(graph, 'evaluation_token', None)
+        from UI.main.geometry_jobs import Job, process
+        from shiboken6 import isValid
+        self.reviewed_extrusion = self.prepared_display = self.result_shape = None
+        self._reviewed_scope_ids = None
+        self.cut_scope_note.clear()
+        self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(False)
+        if not hasattr(self, '_body_original_visibility') and (body := self.preview_body()) is not None:
+            self._body_original_visibility = bool(body.GetVisibility())
+        self._sync_profile_handle()
+        try:
+            picks, args, options, scope = self._background_inputs()
+            task = dict(kind='extrude', args=args, options=options, **picks,
+                        changes=self._result_preview_enabled() and self.show_changes.isChecked())
+            if history is not None:
+                task['edit'] = (history.feature.id, history.feature.name)
+            if scope is not None:
+                task['scope'] = scope
+        except (ValueError, RuntimeError) as error:
+            self._clear_distance_guide()
+            self.message.setText(str(error))
+            self._finish_preview()
+            return True
+
+        drawn = None
+        if getattr(history, '_initial_display', None) is not None:
+            initial, history._initial_display = history._initial_display, None
+            if (initial.matches(history.original_graph.latest_solid, .05) and not task['changes']
+                    and history._initial_inputs == (picks, args, options, scope)):
+                from UI.model.geometry_exchange import GeometryResult
+                self._clear_distance_guide()
+                self.prepared_display = initial
+                self.reviewed_extrusion = graph, history.original_graph, history.feature
+                result = GeometryResult(initial.part, history.original_graph, initial, ())
+                self._update_common_preview(discard_stale=True, calculated=result)
+                self._finish_extrusion_preview()
+                return True
+
+        def part_ready():
+            if (isValid(self) and job is self._geometry_job and not job.cancel.is_set()
+                    and self.manager.current_part is part and self.manager.parametric_graph is graph
+                    and token is getattr(graph, 'evaluation_token', None)):
+                self.message.setText('Preparing model display…')
+
+        def show_changed(delta):
+            nonlocal drawn
+            if (not isValid(self) or job is not self._geometry_job or job.cancel.is_set()
+                    or self.manager.current_part is not part or self.manager.parametric_graph is not graph
+                    or token is not getattr(graph, 'evaluation_token', None)
+                    or not self._result_preview_enabled() or not self._face_profile_mode()
+                    or self.show_changes.isChecked() or self.picking_geometry
+                    or not getattr(self, '_body_original_visibility', False)):
+                return
+            body = self.preview_body()
+            if body is None:
+                return
+            # The exact Boolean is ready. Keep OK disabled until the full
+            # display, topology and picking index have also been prepared.
+            self._clear_distance_guide()
+            try:
+                drawn = self._add_result_mesh(delta)
+            except (ValueError, RuntimeError):
+                return  # The normal completion handler can still draw it.
+            prop = body.GetProperty()
+            self._distance_body_opacity = prop, prop.GetOpacity()
+            prop.SetOpacity(min(prop.GetOpacity(), .18))
+            self.manager.refresh_camera_clipping()
+            self.manager.plotter.render()
+
+        def complete(result, error):
+            if not isValid(self) or job is not self._geometry_job or job.cancel.is_set():
+                return
+            self._geometry_job = None
+            self._clear_distance_guide()
+            if (self.manager.current_part is not part or self.manager.parametric_graph is not graph
+                    or token is not getattr(graph, 'evaluation_token', None)):
+                error = 'The model changed. Open Extrude again.'
+            if error or result is None:
+                if drawn is not None:
+                    self.manager.plotter.remove_actor(drawn, render=False)
+                self.message.setText(error)
+                self._finish_preview()
+                return
+            self.prepared_display = result.display
+            if graph is not None:
+                # Keep just the last input for re-editing from the timeline.
+                # It is the same stock still held by the geometry process.
+                result.display.extrusion_source = (graph, token, mesh, mesh.GetMeshMTime(),
+                                                   getattr(result.display, 'changed_mesh', None))
+                feature = result.graph.features[-1]
+                self.reviewed_extrusion = graph, result.graph, feature
+                if scope is not None:
+                    key = f'extrude_{scope[0]}_targets'
+                    self._reviewed_scope_ids = tuple(feature.parameters[key]['bodies'])
+                    count = len(result.graph.reviewed_touched.get(feature.id, self._reviewed_scope_ids))
+                    self.cut_scope_note.setText(f'{count} bodies lose material' if scope[0] == 'cut'
+                                                else f'{count} bodies intersect the extrusion')
+                self._reviewed_inputs = (token, picks, args, self.feature_options(defer_affected=True))
+            self._update_common_preview(discard_stale=True, calculated=result, drawn=drawn)
+            self._finish_extrusion_preview()
+
+        prepared = getattr(self.manager, '_prepared_body_descriptions', None)
+        descriptions = (prepared[2] if graph is None and prepared is not None
+                        and prepared[0] is part and prepared[1] is self.preview_body() else None)
+
+        def calculate(cancel):
+            result = process.evaluate(task, part, graph, mesh, cancel, preview=job.signals.preview.emit,
+                                      part_ready=job.signals.part_ready.emit)
+            if (descriptions is not None and result is not None and not cancel.is_set()
+                    and hasattr(result.display, 'changed_mesh')):
+                # The browser should not repeat optimal bounds calculations
+                # for untouched bodies when the user next clicks an eye.
+                result.display.body_descriptions = descriptions.for_edit(result.part)
+            return result
+
+        job = self._geometry_job = Job(calculate, complete)
+        job.signals.part_ready.connect(part_ready, QtCore.Qt.QueuedConnection)
+        job.signals.preview.connect(show_changed, QtCore.Qt.QueuedConnection)
+        job.start()
+        self._show_distance_guide()
+        self.message.setText('Calculating exact extrusion…')
+        self._finish_preview()
+        return True
 
     def _waiting_for_distance(self):
         # Zero is the resting position of a new handle, not a solid to build.
@@ -1124,6 +1349,9 @@ class ExtrudeDialog(QtWidgets.QDialog):
                         if shape is not None and shape.solids()]
         except (ValueError, RuntimeError):
             return False
+        return self._show_material(previews, body)
+
+    def _show_material(self, previews, body):
         if not previews or body is None:
             return False
         self.manager.plotter.remove_actor('extrude_preview', render=False)
@@ -1136,9 +1364,20 @@ class ExtrudeDialog(QtWidgets.QDialog):
         return True
 
     def preview_mesh(self, shape):
+        if (source := getattr(self.manager, 'reusable_display', lambda: None)()) is not None:
+            # Large assemblies use the full-quality mesh here. Direct-mode
+            # confirmation can install it without a second CAD conversion.
+            self.prepared_display = DisplayMesh(shape, source)
+            return self.prepared_display.mesh
         return b123d_to_pro_mesh(shape, 0.01, 0.1)
 
-    def _update_common_preview(self, *, live_geometry=False, discard_stale=False, waiting=False):
+    def _add_result_mesh(self, mesh):
+        return self.manager.plotter.add_mesh(mesh, name='extrude_preview', color='#5aade0',
+                                             opacity=0.84, culling='back', smooth_shading=True,
+                                             pickable=False, reset_camera=False, render=False)
+
+    def _update_common_preview(self, *, live_geometry=False, discard_stale=False, waiting=False,
+                               calculated=None, drawn=None):
         self.result_shape = None
         body = self.preview_body()
         if body is not None and not hasattr(self, '_body_original_visibility'):
@@ -1157,7 +1396,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
             self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(False)
             return
         try:
-            shape = self.build_shape()
+            shape = self.build_shape() if calculated is None else calculated.part
             if not self._result_preview_enabled():
                 if hasattr(self,'show_changes'):
                     self._clear_material_preview()
@@ -1170,15 +1409,20 @@ class ExtrudeDialog(QtWidgets.QDialog):
                 self.message.clear()
                 self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(True)
                 return
-            mesh = self.preview_mesh(shape)
+            mesh = self.preview_mesh(shape) if calculated is None else calculated.display.mesh
+            if (calculated is not None and body is not None and self._body_original_visibility
+                    and self._face_profile_mode() and not self.show_changes.isChecked()):
+                # The stock actor stays visible as context for face extrusions.
+                # Only the exact changed solids need another GPU upload.
+                mesh = getattr(calculated.display, 'changed_mesh', mesh)
             changes = False
             if (control := getattr(self, 'show_changes', None)) is not None:
                 self._clear_material_preview()
-                changes = control.isChecked() and self._material_preview(shape, body)
+                changes = control.isChecked() and (self._material_preview(shape, body) if calculated is None
+                                                    else self._show_material(calculated.changes, body))
             if not changes:
-                self.manager.plotter.add_mesh(mesh, name='extrude_preview', color='#5aade0',
-                                              opacity=0.84, culling='back', smooth_shading=True,
-                                              pickable=False, reset_camera=False, render=False)
+                if drawn is None or self.manager.plotter.actors.get('extrude_preview') is not drawn:
+                    self._add_result_mesh(mesh)
                 if body is not None:
                     if live_geometry:
                         prop = body.GetProperty()
@@ -1267,7 +1511,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
         return None
 
     def _active_body_policy(self):
-        if (control := self.active_body_scope_control()) is None or chosen_body_faces(self.manager, self.affected):
+        if (control := self.active_body_scope_control()) is None or chosen_body_indices(self.affected):
             return None
         mode = control.currentData()
         return (self.operation.currentData(), mode) if mode in ('auto', 'keep') else None
@@ -1288,11 +1532,28 @@ class ExtrudeDialog(QtWidgets.QDialog):
 
     def build_shape(self):
         self._reviewed_scope_ids = None
+        self.reviewed_extrusion = None
+        self._reviewed_inputs = None
         self.cut_scope_note.clear()
         if not (self.indices or self.thin.isChecked() and self.curves):
             raise ValueError('Select a profile or planar face, or choose a sketch in the Browser or Timeline.')
-        options = self.extrusion_options()
         scope = self._active_body_policy()
+        # A dense parametric face extrusion otherwise runs the same Boolean
+        # twice, first for preview and again when appending the feature.
+        graph = getattr(self.manager, 'parametric_graph', None)
+        if (scope is None and graph is not None and type(self) is ExtrudeDialog
+                and self.component_review is None and self.operation.currentData() != 'new_component'
+                and not self.thin.isChecked() and self._face_profile_mode()
+                and getattr(self.manager, 'marker_edit', None) is None
+                and getattr(self.manager, 'reusable_display', lambda: None)() is not None
+                and graph.latest_solid is self.manager.current_part):
+            feature = self.manager.extrusion_feature(*self.extrusion_arguments(), **self.feature_options())
+            candidate = graph.inserting(len(graph.features), [feature])
+            if candidate.latest_solid_id != feature.id:
+                raise ValueError('The selected profile could not be extruded.')
+            self.reviewed_extrusion = graph, candidate, feature
+            return candidate.latest_solid
+        options = self.extrusion_options()
         if scope is None:
             return self.manager.build_extrusion(*self.extrusion_arguments(), **options)
         operation, mode = scope
@@ -1303,6 +1564,34 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.cut_scope_note.setText(f'{len(touched)} bodies lose material' if operation == 'cut'
                                     else f'{len(touched)} bodies intersect the extrusion')
         return result
+
+    def commit_extrusion(self):
+        manager = self.manager
+        reviewed = getattr(self, 'reviewed_extrusion', None)
+        inputs = getattr(self, '_reviewed_inputs', None) if reviewed is not None else None
+        args, options = self.extrusion_arguments(), self.feature_options(defer_affected=inputs is not None)
+        if reviewed is not None:
+            original, candidate, feature = reviewed
+            if (manager.parametric_graph is not original or manager.current_part is not original.latest_solid
+                    or manager.active_component_occurrence is not None or manager.marker_edit is not None):
+                raise ValueError('The model changed. Open Extrude again.')
+            if inputs is not None:
+                # The worker resolved the exact picks on this same stock.
+                # Rebuilding their geometric references traverses every body.
+                if (inputs != (original.evaluation_token, self._profile_inputs(), args[1:], options)
+                        or candidate.latest_solid is not self.result_shape):
+                    raise ValueError('The model changed. Open Extrude again.')
+                matches = True
+            else:
+                current = manager.extrusion_feature(*args, **options)
+                matches = current.parameters == feature.parameters and current.input_id == feature.input_id
+            if candidate.latest_solid is self.result_shape and matches:
+                prepared = getattr(self, 'prepared_display', None)
+                manager.install_parametric_graph(candidate, prepared=prepared,
+                                                 preserve_camera=hasattr(prepared, 'topology'))
+                manager.parametric_sketch_id = None
+                return
+        manager.commit_parametric_extrusion(*args, **options)
 
     def directional_through_all(self):
         return bool(getattr(self, '_new_through_all', False) and (
@@ -1316,7 +1605,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
     def distance_scale(self):
         return .5 if self.direction.currentData() == 'symmetric' and self.measurement.currentData() == 'whole' else 1.
 
-    def extrusion_options(self):
+    def extrusion_options(self, *, defer_affected=False):
         options = {'directional_all': True} if self.directional_through_all() else {}
         if self.distance_scale() == .5:
             options['distance_measurement'] = 'whole'
@@ -1368,15 +1657,21 @@ class ExtrudeDialog(QtWidgets.QDialog):
             if self._hidden_cut_ids is not None and record['body'] in self._hidden_cut_ids:
                 raise ValueError('Show the reviewed component Extrude target body before applying.')
             options[COMPONENT_EXTRUDE_TARGET]=record
-        elif self.operation.currentData() not in ('new_body', 'new_component') and (affected := chosen_body_faces(self.manager, self.affected)):
-            options['affected'] = affected
+        elif self.operation.currentData() not in ('new_body', 'new_component'):
+            if defer_affected:
+                if indices := chosen_body_indices(self.affected):
+                    options['affected_face_indices'] = indices
+            elif affected := chosen_body_faces(self.manager, self.affected):
+                options['affected'] = affected
         return options
 
     def clear_preview(self, *args):
+        self._stop_background_preview(interrupt=True)
         self._clear_tangent_chain_actor()
         if hasattr(self, '_distance_dragging'):
             self._distance_dragging = self._distance_drag_dirty = False
             self._clear_distance_guide()
+            self._cached_guide = None
         self._restore_face_stock()
         automatic = getattr(self, '_automatic_profile', None)
         if (automatic is not None and args == (QtWidgets.QDialog.Rejected,)

@@ -20,6 +20,33 @@ from test_fusion_team import OBJECT, PREVIOUS, SIGNED, response, tip, transfer
 
 
 class TeamDialogTest(TestCase):
+    def test_file_commands_use_the_row_menu_and_empty_folder_menu(self):
+        self.team.contents.return_value = (self.entry, Entry('d', 'Housing', 'designs'))
+        self.connect()
+        page = self.dialog
+        self.app.processEvents()
+        buttons = {b.text() for b in page.browser.findChildren(W.QPushButton)}
+        self.assertNotIn(page.tr_text('Open'), buttons)
+        for action in (page.upload, page.archive, page.open_action):
+            self.assertNotIn(action.text(), buttons)
+            self.assertIn(action, page.file_menu.actions())
+        with patch.object(page.file_menu, 'popup') as menu:
+            page.files.setCurrentRow(0)
+            row = page.files.item(1)
+            page.files.customContextMenuRequested.emit(page.files.visualItemRect(row).center())
+            self.assertIs(page.files.currentItem(), row)
+            self.assertTrue(page.archive.isVisible())
+            self.assertTrue(page.open_action.isVisible())
+            with patch('UI.main.fusion_document_actions.open_cloud') as opened:
+                page.open_action.trigger()
+                opened.assert_called_once_with(page, row.data(QtCore.Qt.UserRole))
+            page.search.setText('missing')
+            page.empty.customContextMenuRequested.emit(QtCore.QPoint(3, 5))
+            self.assertFalse(page.archive.isVisible())
+            self.assertFalse(page.open_action.isVisible())
+            self.assertTrue(page.upload.isEnabled())
+            self.assertEqual(menu.call_count, 2)
+
     def test_export_asks_before_changing_the_extension_of_an_unwrapped_design(self):
         from io import BytesIO
         from zipfile import ZipFile
@@ -34,7 +61,7 @@ class TeamDialogTest(TestCase):
         requested = self.root / 'Part.f3z'
         actual = self.root / 'Part.f3d'
         with patch('UI.main.fusion_team_dialog.select_destination', side_effect=[requested, actual]) as select:
-            self.dialog.archive.click()
+            self.dialog.archive.trigger()
             self.wait()
         self.assertEqual(select.call_count, 2)
         self.assertFalse(requested.exists())
@@ -63,7 +90,7 @@ class TeamDialogTest(TestCase):
             return W.QDialog.Accepted
 
         with patch.object(W.QDialog, 'exec', choose):
-            self.dialog.archive.click()
+            self.dialog.archive.trigger()
             self.wait()
         self.assertEqual(target.read_bytes(), buffer.getvalue())
         self.assertEqual(self.team.archive.call_args.args[:3], ('p', 'v2', 'f3z'))
@@ -83,7 +110,7 @@ class TeamDialogTest(TestCase):
             return W.QDialog.Rejected
 
         with patch.object(W.QDialog, 'exec', choose):
-            self.dialog.archive.click()
+            self.dialog.archive.trigger()
             self.wait()
         self.assertEqual(paths, ['Plate.f3d', 'Plate.f3z'])
         self.team.archive.assert_not_called()

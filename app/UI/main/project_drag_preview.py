@@ -65,6 +65,32 @@ def saved_mesh_thumbnail_geometry(path, triangle_budget):
     return points, faces
 
 
+def _surface_thumbnail(path):
+    """Some surface-only parts have a construction graph but no current.brep."""
+    from UI.model.surface_body import SURFACE_KINDS, SurfaceBody
+    with _snapshot_archive(path, manifest_limit=1024 * 1024) as (manifest, _, _):
+        data = manifest.get('feature_graph')
+        steps = data.get('features') if isinstance(data, dict) else None
+        if not isinstance(steps, list) or not 1 <= len(steps) <= 64:
+            return QtGui.QImage()
+        kinds = {step.get('kind') for step in steps}
+        if not kinds.intersection(SURFACE_KINDS) or kinds.difference(
+                SURFACE_KINDS, ('datum_plane', 'datum_axis', 'planar_sketch', 'datum_point')):
+            return QtGui.QImage()
+    graph = FeatureGraph.from_data(data)
+    points, faces = [], []
+    for _, _, _, body in graph.surface_body_steps():
+        shape = body.face if isinstance(body, SurfaceBody) else body.shell
+        extent = shape.bounding_box().size
+        vertices, triangles = shape.tessellate(max(extent.X, extent.Y, extent.Z, 1.) / 90, 0.4)
+        if len(faces) + len(triangles) > _THUMB_TRIANGLES:
+            return QtGui.QImage()
+        offset = len(points)
+        points.extend(vertices)
+        faces.extend((a + offset, b + offset, c + offset) for a, b, c in triangles)
+    return render_triangle_thumb(points, faces)
+
+
 def render_project_thumb(path):
     """Render saved geometry without opening a document or an OpenGL viewport."""
     with zipfile.ZipFile(path) as archive:
@@ -75,14 +101,20 @@ def render_project_thumb(path):
         shape = (_read_shape(archive.read(entry)) if entry is not None
                  and 0 < entry.file_size <= 12 * 1024 * 1024 else None)
         has_mesh = any(name.startswith('meshes/') for name in archive.namelist())
+    if not has_mesh and entry is None:
+        return _surface_thumbnail(path)
+    return render_shape_thumb(shape, path if has_mesh else None)
+
+
+def render_shape_thumb(shape, mesh_source=None):
     points, faces = [], []
     if shape is not None:
         bounds = shape.bounding_box().size
         points, faces = shape.tessellate(max(bounds.X, bounds.Y, bounds.Z, 1.) / 90, 0.4)
         if len(faces) > _THUMB_TRIANGLES:
             points, faces = [], []
-    if has_mesh and len(faces) < _THUMB_TRIANGLES:
-        mesh_points, mesh_faces = saved_mesh_thumbnail_geometry(path, _THUMB_TRIANGLES - len(faces))
+    if mesh_source is not None and len(faces) < _THUMB_TRIANGLES:
+        mesh_points, mesh_faces = saved_mesh_thumbnail_geometry(mesh_source, _THUMB_TRIANGLES - len(faces))
         offset = len(points)
         points = [*points, *mesh_points]
         faces = [*faces, *((a + offset, b + offset, c + offset) for a, b, c in mesh_faces)]
@@ -158,6 +190,9 @@ class ProjectThumbnails(QtCore.QObject):
                 self.pending.move_to_end(key[0], last=False)
         self._start_next()
         return QtGui.QImage()
+
+    def loading(self, path):
+        return path in self.pending or (self.running is not None and self.running[0] == path)
 
     def _start_next(self):
         if self.running is None and self.pending:

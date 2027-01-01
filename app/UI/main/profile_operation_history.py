@@ -9,7 +9,7 @@ from UI.model.ActionManager import ActionManager
 from UI.model.component_multi_profile_extrude import (
     OWNED_EXTRUDE_PROFILES, check_owned_extrude_history_edit, owned_extrude_edit_recipe, owned_extrude_record,
 )
-from UI.model.ModelConverter import b123d_to_pro_mesh
+from UI.model.ModelConverter import DisplayMesh, b123d_to_pro_mesh
 from UI.model.feature_graph import sketch_profile_index
 from UI.model.expressions import evaluate_expression
 from UI.model.operation_geometry import affected_bodies, resolve_operation_geometry
@@ -46,15 +46,51 @@ class ProfileOperationHistory(ActionManager):
         self.parametric_graph = self.original_graph.before(feature.id)
         self.base_id = feature.parameters.get('base_id')
         self.current_part = self.parametric_graph.results.get(self.base_id)
+        self._initial_display = None
+        self._split_display = None
+        self._original_token = self.original_graph.evaluation_token
+        self._stock_job = None
+        self._dense_extrude = False
+        if (feature.kind == 'extrude' and self.current_part is not None and not self.owned_profile_edit
+                and self.current_part is self.parametric_graph.latest_solid and self.opening_occurrence is None):
+            from UI.model.cad_pick_locator import DENSE_CELLS
+            display = manager.reusable_display()
+            self._dense_extrude = display is not None and display[1].n_cells >= DENSE_CELLS
+            source = getattr(manager, '_extrusion_source', None)
+            if self._dense_extrude and source is not None:
+                base, token, mesh, stamp, delta = source
+                if (base.evaluation_token is token and base.latest_solid is self.current_part
+                        and mesh.GetMeshMTime() == stamp and base.to_data() == self.parametric_graph.to_data()):
+                    self.parametric_graph = base
+                    self._canonical_body_mesh, self._display_stamp = mesh, stamp
+                    if (self.original_graph.features[-1] == feature
+                            and self.original_graph.results[feature.id] is display[0] and delta is not None):
+                        self._initial_display = DisplayMesh.transferred(*display)
+                        self._initial_display.changed_mesh = delta
+            if (self._dense_extrude and self._canonical_body_mesh is None
+                    and self.original_graph.features[-1] == feature
+                    and self.original_graph.results[feature.id] is display[0]
+                    and feature.parameters.get('operation', 'new_body') == 'new_body'):
+                self._split_display = DisplayMesh.transferred(*display)
         self.document_units = manager.document_units
         self.construction_planes = manager.construction_planes
         self.project_selection.surface_scene = manager.project_selection.surface_scene
         self.section_obscures_pick = manager.section_obscures_pick
         self.status_callback = manager.status_callback
         self.operation_history_preview = TimelinePreview(manager)
+        self._waiting_body = None
         self.actors = []
         try:
-            self.operation_history_preview.show_solid(self.base_id, pickable=True)
+            if not self._dense_extrude or self._canonical_body_mesh is not None:
+                self.operation_history_preview.show_solid(self.base_id, pickable=True,
+                                                          prepared_mesh=self._canonical_body_mesh)
+            else:
+                # Leave the committed body visible until the earlier state
+                # is ready. Face picking uses only the rollback actor.
+                body = self.plotter.actors.get('main_part')
+                if body is not None and any(actor is body for actor in self.operation_history_preview.hidden):
+                    self._waiting_body = body
+                    body.SetVisibility(True)
             self.indices = self._load_profiles()
             self._refresh_profile_selection()
         except Exception:
@@ -91,6 +127,22 @@ class ProfileOperationHistory(ActionManager):
         sketch = self.parametric_graph.results.get(source_id)
         if refs := args.get('profile_faces'):
             names = self.parametric_graph.body_names.get(self.base_id)
+            if self.feature.kind == 'extrude':
+                # The stock actor already supports picking arbitrary faces.
+                # Only the profiles in this feature need selection overlays.
+                from UI.model.geometry_references import GeometryReferenceBatch, resolve_reference
+                lookup = GeometryReferenceBatch(self.current_part)
+                faces = lookup.entities('face')
+                for ref in refs:
+                    if ref.get('kind') != 'face':
+                        raise ValueError('The selected face is unavailable.')
+                    index = resolve_reference(ref, self.current_part, self.base_id, body_names=names, _lookup=lookup)
+                    if faces[index].geom_type != cad.GeomType.PLANE:
+                        raise ValueError('Select planar faces for extrusion.')
+                    self._add_profile(face=faces[index], face_index=index, temporary=True,
+                                      pick_point=ref.get('anchor'))
+                self.selected_profile_indices = list(range(len(refs)))
+                return tuple(self.selected_profile_indices)
             chosen = [resolve_operation_geometry({'kind': 'face', 'reference': ref},
                                                   self.current_part, self.base_id, names)[0] for ref in refs]
             for index, face in enumerate(self.current_part.faces()):
@@ -234,11 +286,81 @@ class ProfileOperationHistory(ActionManager):
         dialog.setWindowTitle(f'Edit {dialog.windowTitle()}')
         dialog.history_operation = self
         dialog.finished.connect(self.close)
+        if self._initial_display is not None or self._split_display is not None:
+            try:
+                self._initial_inputs = dialog._background_inputs()
+            except (ValueError, RuntimeError):
+                self._initial_inputs = None
+        if self._dense_extrude and self._canonical_body_mesh is None:
+            self._prepare_stock(dialog)
+            return dialog
         if not dialog.flush_preview():
             dialog.update_preview()
         return dialog
 
+    def _prepare_stock(self, dialog):
+        """A reopened document may no longer have its pre-extrude display."""
+        from shiboken6 import isValid
+        from UI.main.geometry_jobs import Job, process
+        from UI.model.display_patch import split_new_body
+        from UI.model.ModelConverter import CAD_SOURCE
+        from PySide6.QtWidgets import QDialogButtonBox
+
+        base = self.parametric_graph
+        original = self._split_display
+
+        def prepare(cancel):
+            if original is not None:
+                try:
+                    split = split_new_body(original.part, original.mesh, base.latest_solid)
+                    if split is not None:
+                        return split
+                except (ValueError, IndexError, KeyError, AttributeError, RuntimeError, TypeError):
+                    pass  # A noncanonical or differently ordered display needs a full rebuild.
+            result = process.evaluate(dict(kind='history_stock'), base.latest_solid, base, cancel=cancel)
+            if result is not None:
+                return result.display.mesh, None
+
+        def loaded(result, error):
+            if not isValid(dialog) or self._stock_job is not job or job.cancel.is_set():
+                return
+            self._stock_job = None
+            if result is None or error:
+                dialog.message.setText(error or 'Could not prepare the source body.')
+                return
+            if self.original_graph.evaluation_token is not self._original_token:
+                dialog.message.setText('The model changed. Open Extrude again.')
+                return
+            mesh, delta = result
+            if delta is not None:
+                self._initial_display = original
+                original.changed_mesh = delta
+            mesh.field_data[CAD_SOURCE][0] = id(self.current_part)
+            self._canonical_body_mesh, self._display_stamp = mesh, mesh.GetMeshMTime()
+            if self._waiting_body is not None:
+                self._waiting_body.SetVisibility(False)
+                self._waiting_body = None
+            self.operation_history_preview.show_solid(self.base_id, pickable=True, prepared_mesh=mesh)
+            if not dialog.flush_preview():
+                dialog.update_preview()
+
+        dialog.buttons.button(QDialogButtonBox.Ok).setEnabled(False)
+        dialog.message.setText('Preparing model display…')
+        job = self._stock_job = Job(prepare, loaded)
+        process.prewarm()
+        job.start()
+
     def rebuild_with(self, dialog):
+        if self.original_graph.evaluation_token is not self._original_token:
+            raise ValueError('The model changed while editing the operation.')
+        if self._dense_extrude and (reviewed := getattr(dialog, 'reviewed_extrusion', None)):
+            base, candidate, edited = reviewed
+            if (base is not self.parametric_graph or edited.id != self.feature.id
+                    or candidate.latest_solid is not dialog.result_shape):
+                raise ValueError('The model changed. Open Extrude again.')
+            if self.original_graph.features[-1] == self.feature:
+                return candidate
+            return self.original_graph.replacing(edited)
         if self.feature.kind == 'extrude':
             edited = self.extrusion_feature(*dialog.extrusion_arguments(), **dialog.feature_options())
             if self.owned_profile_edit:
@@ -259,6 +381,10 @@ class ProfileOperationHistory(ActionManager):
         return replacement
 
     def close(self, *_):
+        if self._stock_job is not None:
+            from UI.main.geometry_jobs import process
+            process.interrupt(self._stock_job.cancel)
+            self._stock_job = None
         for actor in self.actors:
             self.plotter.remove_actor(actor, render=False)
         self.actors.clear()

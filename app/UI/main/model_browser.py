@@ -7,7 +7,7 @@ from html import escape
 
 from PySide6 import QtCore, QtGui, QtWidgets
 from build123d import GeomType
-from UI.main.body_coloring import BodyTopology, configure_body_coloring, set_body_coloring_enabled
+from UI.main.body_coloring import COLOR_ARRAY, BodyTopology, configure_body_coloring, set_body_coloring_enabled
 from UI.main.browser_ui_menu import organize_menu, section, style_menu, surface_section
 from UI.main.browser_ui_rows import VisibilityDelegate, draw_branches
 from UI.main.browser_ui_text import browser_translator
@@ -21,7 +21,8 @@ from UI.model.face_appearance import FaceAppearanceIndex, validate_face_appearan
 from UI.model.object_visibility import project_object_category
 from UI.model.body_appearance import (DEFAULT_BODY_OPACITY, bind_legacy_body_appearances, edit_body_appearances,
                                      resolve_body_styles, validate_body_appearances)
-from UI.model.body_visibility import describe_body, resolve_body_reference
+from UI.model.body_visibility import BodyDescriptions, describe_body, resolve_body_reference
+from UI.model.visible_triangles import visible_triangles
 from UI.model.snapshot import validate_display_name
 from UI.model.component_graph import DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, component_projection
 from UI.model.component_placement import MAX_POSITION_COMPONENTS, prepare_position_set
@@ -466,6 +467,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.origin_labels = {}
         self._body_actor = None
         self._body_mesh = self._body_display_mesh = None
+        self._last_visibility_mesh = None
+        self._visibility_mappers = None
         self.appearance_finish_texture = None
         self.appearance_albedo_texture = None
         self.appearance_pattern_warning = None
@@ -2565,6 +2568,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             old_mask = self._component_hidden_bodies
             self._resolve_component_mask()
             if actor is not self._body_actor:
+                self._last_visibility_mesh = None
+                self._visibility_mappers = None
+                self._body_description_cache = None
                 self._body_actor = actor
                 self._body_mesh = self._body_display_mesh = actor.mapper.dataset if actor is not None else None
                 self.appearance_finish_texture = None
@@ -2601,6 +2607,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 item.setCheckState(0, QtCore.Qt.Unchecked if index in self._manually_hidden_bodies else QtCore.Qt.Checked)
         else:
             self._body_actor = self._body_mesh = self._body_display_mesh = None
+            self._last_visibility_mesh = None
+            self._visibility_mappers = None
             self.appearance_finish_texture = None
             self.appearance_albedo_texture = None
             self.appearance_pattern_warning = None
@@ -2881,14 +2889,19 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 self._body_topology = part, BodyTopology.from_part(part, list(part.solids()) if bodies is None else bodies)
         return self._body_topology[1]
 
-    def _body_descriptions(self, bodies):
+    def _body_descriptions(self, bodies=None):
         # Labels, visibility and colors describe the same CAD bodies, not
         # the currently visible subset of the display mesh. A new part or
         # actor (including remeshing the same part) invalidates the batch.
         part = self.manager.current_part
         cached = self._body_description_cache
         if cached is None or cached[0] is not part or cached[1] is not self._body_actor:
-            cached = self._body_description_cache = part, self._body_actor, tuple(map(describe_body, bodies))
+            prepared = getattr(self.manager, '_prepared_body_descriptions', None)
+            if prepared is not None and prepared[0] is part and prepared[1] is self._body_actor:
+                cached = self._body_description_cache = prepared
+            else:
+                descriptions = BodyDescriptions(part.solids() if bodies is None else bodies, describe_body)
+                cached = self._body_description_cache = part, self._body_actor, descriptions
         return cached[2]
 
     def _resolve_hidden_bodies(self):
@@ -2930,7 +2943,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.body_labels = list(settings.get('body_labels', []))
         self.origin_labels = dict(settings.get('origin_labels', {}))
         if not self.hidden_body_refs and not self.hidden_body_ids:
-            self.hidden_body_refs = [describe_body(bodies[i]) for i in settings['hidden_bodies'] if i < len(bodies)]
+            self.hidden_body_refs = [deepcopy(self._body_descriptions(bodies)[i])
+                                     for i in settings['hidden_bodies'] if i < len(bodies)]
         self._resolve_hidden_bodies()
         self._apply_body_visibility()
         self.body_visibility_changed.emit()
@@ -3097,7 +3111,6 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             shown = any(self.manager.object_visibility.intent(actor) for actor in self._sketch_actors(self.manager, data[1], legacy=legacy))
             item.setCheckState(0, QtCore.Qt.Checked if shown else QtCore.Qt.Unchecked)
         elif data[0] == 'body':
-            bodies = list(self.manager.current_part.solids())
             names = self._current_body_ids()
             name = names[data[1]]
             if visible:
@@ -3105,29 +3118,30 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 if name is not None:
                     self.hidden_body_ids = [candidate for candidate in self.hidden_body_ids if candidate != name]
                 self.hidden_body_refs = [ref for ref in self.hidden_body_refs
-                                         if not self._reference_matches_index(ref, bodies, data[1])]
+                                         if not self._reference_matches_index(ref, data[1])]
             else:
                 if name is not None and names.count(name) == 1:
                     self.hidden_body_ids.append(name)
                 else:
-                    reference = describe_body(bodies[data[1]])
+                    descriptions = self._body_descriptions()
+                    reference = descriptions[data[1]]
                     try:
-                        resolve_body_reference(reference, bodies)
+                        resolve_body_reference(reference, descriptions.bodies, descriptions=descriptions)
                     except ValueError as exc:
                         self.manager.status_callback(str(exc))
                         item.setCheckState(0, QtCore.Qt.Checked)
                         return
-                    self.hidden_body_refs.append(reference)
+                    self.hidden_body_refs.append(deepcopy(reference))
                 self._manually_hidden_bodies.add(data[1])
             if apply_body:
                 self._apply_body_visibility()
             return True
         return False
 
-    @staticmethod
-    def _reference_matches_index(reference, bodies, index):
+    def _reference_matches_index(self, reference, index):
+        descriptions = self._body_descriptions()
         try:
-            return resolve_body_reference(reference, bodies) == index
+            return resolve_body_reference(reference, descriptions.bodies, descriptions=descriptions) == index
         except ValueError:
             return False
 
@@ -3331,7 +3345,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 actor.mapper.SetInputData(mesh)
             self.appearance_finish_texture, self.appearance_albedo_texture = texture, albedo
             self.set_actor_surface_textures(actor, enabled=self._appearance_display_enabled)
-        if actor is not None and (presentation_colors or component_opacities or face_colors or actor is self._colored_actor):
+        # Either cached display can carry colors removed on the other one.
+        has_colors = self._body_display_mesh is not None and self._body_display_mesh.GetCellData().HasArray(COLOR_ARRAY)
+        if actor is not None and (presentation_colors or component_opacities or face_colors
+                                  or actor is self._colored_actor or has_colors):
             configure_body_coloring(actor, owners, presentation_colors, enabled=self._appearance_display_enabled,
                                     opacities=component_opacities, face_colors=face_colors)
         self._colored_actor = actor if presentation_colors or component_opacities or face_colors else None
@@ -3404,6 +3421,54 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             if kind == 'body':
                 self._sync_body_gate_hint(row, index)
 
+    def _visible_subset(self, shown):
+        # Toggling the same eye to compare two views is common. Keep just
+        # one subset and its VTK picking identity, never a mesh per body.
+        source = self._body_mesh
+        cached = self._last_visibility_mesh
+        key = source.GetMTime(), shown.tobytes()
+        if (cached and cached[0] is source and cached[1] == key
+                and cached[2].GetMeshMTime() == cached[3]):
+            return cached[2]
+        if cached and (locators := getattr(self.manager, '_hover_locators', None)) is not None:
+            locators.discard(cached[2])
+        self._last_visibility_mesh = None
+        mesh = visible_triangles(source, shown)
+        if mesh is not None and mesh.GetActualMemorySize() <= 256 * 1024:
+            self._last_visibility_mesh = source, key, mesh, mesh.GetMeshMTime()
+        return mesh
+
+    def _set_body_display_mesh(self, mesh):
+        """Keep the two unchanged mapper inputs warm across repeated toggles."""
+        self._body_display_mesh = mesh
+        actor = self._body_actor
+        mapper = actor.mapper
+        if mapper.GetInput() is mesh:
+            return
+        pair = self._visibility_mappers
+        self._visibility_mappers = None
+        # Only the bounded dense subset gets a second mapper. Clipping and
+        # custom scalar/texture state stay with the caller's current mapper.
+        if (self._last_visibility_mesh is not None and not mapper.GetNumberOfClippingPlanes()
+                and not mapper.GetScalarVisibility() and self.appearance_finish_texture is None):
+            if pair is not None:
+                full, subset, full_stamp, subset_stamp = pair
+                if ((mapper is full or mapper is subset)
+                        and full.GetMTime() == full_stamp and subset.GetMTime() == subset_stamp):
+                    target = full if mesh is self._body_mesh else subset
+                    if target.GetInput() is not mesh:
+                        target.SetInputData(mesh)
+                    actor.mapper = target
+                    self._visibility_mappers = full, subset, full.GetMTime(), subset.GetMTime()
+                    return
+            if mapper.GetInput() is self._body_mesh and mesh is self._last_visibility_mesh[2]:
+                subset = mapper.copy()
+                subset.SetInputData(mesh)
+                actor.mapper = subset
+                self._visibility_mappers = mapper, subset, mapper.GetMTime(), subset.GetMTime()
+                return
+        mapper.SetInputData(mesh)
+
     def _apply_body_visibility(self):
         import numpy as np
         self._resolve_component_mask()
@@ -3412,8 +3477,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if self._body_actor is None or self._body_mesh is None:
             return
         if not self.hidden_bodies:
-            self._body_display_mesh = self._body_mesh
-            self._body_actor.mapper.SetInputData(self._body_mesh)
+            self._set_body_display_mesh(self._body_mesh)
             self._body_actor.SetVisibility(True)
         else:
             bodies = list(self.manager.current_part.solids())
@@ -3421,10 +3485,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             if not np.any(shown):
                 self._body_actor.SetVisibility(False)
             else:
-                mesh = self.manager._face_cache.extract(self._body_mesh, np.flatnonzero(shown))
+                mesh = self._visible_subset(shown)
+                if mesh is None:
+                    mesh = self.manager._face_cache.extract(self._body_mesh, np.flatnonzero(shown))
                 if mesh.n_cells:
-                    self._body_display_mesh = mesh
-                    self._body_actor.mapper.SetInputData(mesh)
+                    self._set_body_display_mesh(mesh)
                 self._body_actor.SetVisibility(bool(mesh.n_cells))
         self._update_body_coloring()
         self.manager.retain_visible_body_selection(self._body_actor)

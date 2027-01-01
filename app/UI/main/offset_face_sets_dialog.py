@@ -170,8 +170,8 @@ class OffsetFaceSetsDialog(QtWidgets.QDialog):
         face = self.topology.faces[i]
         if face.geom_type not in _SUPPORTED:
             return False
-        owners = [index for index, body in enumerate(self.topology.bodies) if any(f.is_same(face) for f in body.faces())]
-        return len(owners) == 1 and self.names[owners[0]] not in self.hidden
+        owner = self.topology.unique_owner(i)
+        return owner is not None and self.names[owner] not in self.hidden
 
     def _store_set(self):
         group = self.groups[self.active_set]

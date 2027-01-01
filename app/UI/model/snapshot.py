@@ -818,7 +818,10 @@ def _read_shape(data):
         shape = cad.Compound(list(cad.Compound(raw).solids()))
     else:
         raise ValueError('Snapshot geometry is not a solid or compound.')
-    if not shape.is_valid or not shape.solids():
+    # A frozen STEP feature is decoded again when its graph is opened.
+    # Run the same full BRepCheck with parallelism enabled from the start.
+    from UI.model.solid_topology import valid_assembly
+    if not (bodies := shape.solids()) or not valid_assembly(shape, len(bodies)):
         raise ValueError('Snapshot contains invalid or empty solid geometry.')
     return shape
 

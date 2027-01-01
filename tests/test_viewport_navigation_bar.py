@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 from UI.main.content import LayoutManager
 from UI.main.mouse_navigation import MouseNavigation
+from UI.main.selection_summary import SelectionSummary
 from UI.main.theme import apply_theme
 from UI.model.ActionManager import ActionManager
 
@@ -66,6 +67,33 @@ class ViewportNavigationBarTest(unittest.TestCase):
         point = QtCore.QPointF(*xy)
         event = QtGui.QMouseEvent(kind, point, point, button, buttons, QtCore.Qt.NoModifier)
         self.app.sendEvent(self.owner.plotter, event)
+
+    def test_selection_summary_stays_bottom_right_and_clear_of_navigation(self):
+        owner = self.owner
+        manager = owner.action_manager
+        summary = SelectionSummary(owner.viewport, manager, Mock())
+        manager.selected_face_ids = {0}
+        manager.current_part = Mock()
+        manager.current_part.faces.return_value = [Mock(area=2524.)]
+        summary.refresh()
+        self.app.processEvents()
+        self.assertTrue(summary.isVisible())
+        self.assertIn('2524', summary.label.text())
+        for width, height in ((1300, 700), (440, 300), (960, 450)):
+            owner.window.resize(width, height)
+            self.app.processEvents()
+            bounds = owner.viewport.rect()
+            self.assertEqual(summary.geometry().right(), bounds.right() - 12)
+            self.assertFalse(summary.geometry().intersects(owner.navigation.geometry()))
+            if width > 440:
+                self.assertEqual(summary.geometry().bottom(), bounds.bottom() - 12)
+        manager.selected_face_ids = {0, 1}
+        summary.refresh()
+        self.app.processEvents()
+        self.assertEqual(summary.geometry().right(), owner.viewport.rect().right() - 12)
+        manager.selected_face_ids.clear()
+        summary.refresh()
+        self.assertTrue(summary.isHidden())
 
     def test_control_order_centering_themes_and_narrow_overflow(self):
         owner = self.owner

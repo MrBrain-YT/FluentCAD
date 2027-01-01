@@ -5,7 +5,7 @@ from pathlib import Path
 from UI.model.feature_graph import Feature
 from UI.model.legacy_conversion import encode_body
 from UI.model.snapshot import _snapshot_archive, _snapshot_current
-from UI.model.solid_operations import combine_solid
+from UI.model.solid_operations import combine_solid, import_step_body
 
 
 def inserted_solids(paths):
@@ -28,6 +28,16 @@ def import_saved_projects(manager, paths):
     else:
         title = f'Insert {len(paths)} projects'
     return append_frozen_solids(manager, imported, title)
+
+
+def insert_step(manager, path, title):
+    """Validate the final STEP result once, preserving both history modes."""
+    if manager.parametric_graph is not None:
+        return append_frozen_solids(manager, import_step_body(path), title)
+    previous = manager.current_part
+    result = import_step_body(path, previous)
+    manager.commit_result(result, title)
+    return len(result.solids()) - (len(previous.solids()) if previous is not None else 0)
 
 
 def append_frozen_solids(manager, imported, title):

@@ -1,6 +1,23 @@
 """Additional Fusion Team strings, using the current shell language."""
 
 _RU = {
+    'Open': 'Открыть',
+    'Local Projects': 'Локальные проекты',
+    'Version history': 'История версий',
+    'Current': 'Текущая',
+    'Loading versions…': 'Загружаем версии…',
+    'Loading preview…': 'Загружаем предпросмотр…',
+    'Download for preview': 'Скачать для предпросмотра',
+    'Preview unavailable': 'Предпросмотр недоступен',
+    'No versions available.': 'Нет доступных версий.',
+    'Open as copy': 'Открыть как копию',
+    'Saving this copy leaves the original unchanged.': 'Копия откроется в отдельной вкладке. Оригинал останется без изменений.',
+    'Finish the current Fusion Team operation first.': 'Сначала завершите операцию в Fusion Team.',
+    'Could not read the saved version. Refresh the history.': 'Не удалось прочитать версию. Обновите историю.',
+    'Opening version…': 'Открываем версию…',
+    'Opened a copy of V{number}.': 'Открыта копия V{number}.',
+    'The workspace changed. Open the version again.': 'Документ изменился. Откройте версию снова.',
+    'Could not reconstruct this assembly.': 'Не удалось восстановить эту сборку.',
     'Open in FluentCAD': 'Открыть в FluentCAD',
     'Opening cloud project…': 'Открытие облачного проекта…',
     'Opening cancelled.': 'Открытие отменено.',

@@ -51,6 +51,17 @@ class FusionSessionTest(TestCase):
                 self.session.access_token()
             self.renew.assert_called_once()
 
+    def test_background_previews_cannot_rotate_or_resume_a_session(self):
+        self.session.sign_in(Mock(), lambda: False)
+        self.assertEqual(self.session.preview_token(), 'access')
+        with self.assertRaises(oauth.OAuthError):
+            self.session.preview_token(renew=True)
+        self.session.release()
+        with self.assertRaises(oauth.OAuthError):
+            self.session.preview_token()
+        self.renew.assert_not_called()
+        self.assertEqual(self.saved, {'desktop': 'first'})
+
     def test_cancelled_browser_result_is_not_saved(self):
         self.session.sign_in(Mock(), lambda: True)
         self.assertFalse(self.session.connected)

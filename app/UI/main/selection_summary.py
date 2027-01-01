@@ -3,7 +3,7 @@ import math
 
 from PySide6 import QtCore, QtWidgets
 
-from UI.main.workspace_controls import chrome_button
+from UI.main.workspace_controls import ViewportNavigation, chrome_button
 from UI.model.document_units import LENGTH_UNITS
 
 
@@ -30,7 +30,15 @@ class SelectionSummary(QtWidgets.QFrame):
 
     def reposition(self):
         self.adjustSize()
-        self.move(12, max(0, self.parentWidget().height() - self.height() - 12))
+        viewport = self.parentWidget()
+        margin = 12
+        x = viewport.width() - self.width() - margin
+        y = viewport.height() - self.height() - margin
+        # On narrow canvases keep the centered navigation controls accessible.
+        bar = viewport.findChild(ViewportNavigation, 'viewportNavigation', QtCore.Qt.FindDirectChildrenOnly)
+        if bar is not None and not bar.isHidden() and x < (viewport.width() + bar.width()) // 2 + 6:
+            y -= bar.height()
+        self.move(max(0, x), max(0, y))
 
     def clear_selection(self):
         if self.manager.sketch_editing and self.manager.history_edit_id is not None:

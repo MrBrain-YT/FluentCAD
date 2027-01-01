@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import build123d as cad
 import numpy as np
 
-from UI.model.solid_topology import has_closed_edges
+from UI.model.solid_topology import has_closed_edges, valid_assembly
 from UI.model.extrusion_adjacent import AdjacentFaceLimit, extrude_to_adjacent_faces
 
 
@@ -150,6 +150,12 @@ def build_extrusion(face, normal, distance, operation='new_body', current_part=N
     if capture_scope_provenance:
         raise ValueError('The extrusion has no reviewed body scope.')
 
+    if affected is None and operation in ('join', 'cut') and isinstance(current_part, cad.Compound):
+        from UI.model.assembly_boolean import local_extrusion
+
+        result = local_extrusion(current_part, tool, operation)
+        if result is not None:
+            return result
     return combine_solid(tool, operation, current_part, affected)
 
 
@@ -465,6 +471,13 @@ def combine_solid(tool, operation, current_part, affected=None):
         return cad.Part([*(solid for index, solid in enumerate(solids) if index not in wanted), *update.solids()])
     if operation == 'new_body':
         result = cad.Part([*current_part.solids(), *tool.solids()]) if current_part is not None else tool
+        # A new body does not cut or fuse any existing solid. The isolated
+        # worker has already checked this exact imported assembly.
+        from UI.model.assembly_boolean import verified_stock
+        if current_part is not None and verified_stock.get() is current_part and tool.solids():
+            if not tool.is_valid or not 1e-9 < tool.volume < math.inf:
+                raise ValueError('The operation would produce an empty or invalid solid.')
+            return result
     elif current_part is None:
         raise ValueError('This operation requires an existing body.')
     elif operation == 'join':
@@ -479,7 +492,7 @@ def combine_solid(tool, operation, current_part, affected=None):
         result = _solid_result(current_part.intersect(tool))
     else:
         raise ValueError('Unknown solid operation.')
-    if result is None or not result.solids() or not result.is_valid or result.volume <= 1e-9:
+    if result is None or not (bodies := result.solids()) or not valid_assembly(result, len(bodies)) or result.volume <= 1e-9:
         raise ValueError('The operation would produce an empty or invalid solid.')
     return result
 
@@ -725,8 +738,18 @@ def import_step_body(path, current_part=None):
         shape = cad.import_step(path)
     except Exception as exc:
         raise ValueError('Unable to read the STEP file.') from exc
-    if shape is None or not shape.solids() or not shape.is_valid:
+    return checked_step_body(shape, current_part)
+
+
+def checked_step_body(shape, current_part=None):
+    if shape is None or not (bodies := shape.solids()) or not valid_assembly(shape, len(bodies)):
         raise ValueError('The STEP file does not contain valid solid geometry.')
+    if current_part is None:
+        # A standalone import is already the final part. Preserve the volume
+        # check without running a second BRepCheck on the identical assembly.
+        if shape.volume <= 1e-9:
+            raise ValueError('The operation would produce an empty or invalid solid.')
+        return shape
     return combine_solid(shape, 'new_body', current_part)
 
 

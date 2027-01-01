@@ -1,12 +1,15 @@
 """Autodesk Platform Services Data Management for Fusion Team user files."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha1
+from io import BytesIO
 import json
+from pathlib import Path
 import re
 from time import monotonic
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
 import requests
+from PIL import Image
 
 from UI.model.portable_project import MAX_PROJECT_BYTES
 
@@ -14,6 +17,11 @@ from UI.model.portable_project import MAX_PROJECT_BYTES
 _API = 'https://developer.api.autodesk.com'
 _JSON_API = 'application/vnd.api+json'
 _STORAGE = 'urn:adsk.objects:os.object:'
+_DESIGN = 'versions:autodesk.fusion360:Design'
+_FILE = 'versions:autodesk.core:File'
+_THUMBNAIL_ID = r'[A-Za-z0-9_-]{1,2048}'
+_THUMBNAIL_PATH = '/modelderivative/v2/designdata/'
+_MAX_THUMBNAIL_BYTES = 1024 * 1024
 _INVALID = 'Unexpected Autodesk response. Refresh the folder before trying again.'
 _CHANGED = 'The cloud version changed. Refresh the folder and review both copies.'
 
@@ -32,6 +40,23 @@ class Entry:
     name: str
     kind: str
     web: str = ''
+    # Optional tip metadata does not change the identity of a browser entry.
+    number: int = field(default=0, compare=False)
+    modified: str = field(default='', compare=False)
+    thumbnail: str = field(default='', compare=False)
+
+
+@dataclass(frozen=True)
+class Revision:
+    """A read-only history row, distinct from a writable file's current Version."""
+    number: int
+    modified: str
+    id: str
+    item: str
+    name: str
+    author: str
+    thumbnail: str
+    kind: str
 
 
 @dataclass(frozen=True)
@@ -61,6 +86,11 @@ def _check(condition):
         raise FusionError(_INVALID)
 
 
+def _check_cancelled(cancel):
+    if cancel is not None and cancel.is_set():
+        raise FusionError('Opening cancelled.')
+
+
 def _string(s):
     _check(isinstance(s, str) and s and s.isprintable() and s not in ('.', '..'))
     return s
@@ -83,6 +113,58 @@ def _ref(obj, name, kind):
     relation = _object(_object(_object(obj.get('relationships')).get(name)).get('data'))
     _check(relation.get('type') == kind)
     return _string(relation.get('id'))
+
+
+def _included_tip(row, tips):
+    """Optional metadata belongs only to the exact tip of this item."""
+    relation = _object(row.get('relationships', {})).get('tip')
+    if not isinstance(relation, dict) or not relation.get('data'):
+        return {}
+    tip = tips.get(_ref(row, 'tip', 'versions'), {})
+    parent = _object(tip.get('relationships', {})).get('item')
+    if isinstance(parent, dict) and parent.get('data') and _ref(tip, 'item', 'items') != row.get('id'):
+        return {}
+    return tip
+
+
+def _thumbnail_id(version):
+    """Keep only an opaque Model Derivative ID, never APS links or their query strings."""
+    relations = _object(version.get('relationships', {}))
+    for kind in ('thumbnails', 'derivatives'):
+        relation = relations.get(kind)
+        if not isinstance(relation, dict):
+            continue
+        data = relation.get('data')
+        if isinstance(data, dict) and data.get('type') == kind:
+            identity = data.get('id')
+            if isinstance(identity, str) and re.fullmatch(_THUMBNAIL_ID, identity):
+                return identity
+        if kind == 'thumbnails':
+            meta = relation.get('meta')
+            link = meta.get('link') if isinstance(meta, dict) else None
+            href = link.get('href') if isinstance(link, dict) else None
+            if isinstance(href, str):
+                path = href.partition('?')[0].removeprefix(_API)
+                match = re.fullmatch(f'{_THUMBNAIL_PATH}({_THUMBNAIL_ID})/thumbnail', path)
+                if match:
+                    return match[1]
+    return ''
+
+
+def _modified(attrs):
+    return _label(attrs.get('lastModifiedTime')) or _label(attrs.get('createTime'))
+
+
+def _revision(row, item):
+    _check(_object(row).get('type') == 'versions' and _ref(row, 'item', 'items') == item)
+    attrs = _object(row.get('attributes'))
+    number = attrs.get('versionNumber')
+    extension = _object(attrs.get('extension')).get('type')
+    _check(type(number) is int and number > 0 and extension in (_DESIGN, _FILE))
+    return Revision(number, _modified(attrs), _string(row.get('id')), item,
+                    _string(attrs.get('name') or attrs.get('displayName')),
+                    _label(attrs.get('createUserName')) or _label(attrs.get('lastModifiedUserName')),
+                    _thumbnail_id(row), 'designs' if extension == _DESIGN else 'items')
 
 
 def _archive_record(payload):
@@ -176,7 +258,8 @@ class FusionTeam:
         self._token = token if callable(token) else _string(token)
         self._request = request or requests.request
 
-    def _send(self, method, url, *, signed=False, job_result=None, renew=False, **kwargs):
+    def _send(self, method, url, *, signed=False, job_result=None, renew=False,
+              limit=16 * 1024 * 1024, timeout=(10, 90), **kwargs):
         headers = kwargs.pop('headers', {})
         if signed:
             _check(_trusted(url))
@@ -186,13 +269,14 @@ class FusionTeam:
             headers['Authorization'] = 'Bearer ' + _string(token)
         try:
             with self._request(method, url, headers=headers, allow_redirects=False,
-                               timeout=(10, 90), stream=True, **kwargs) as response:
+                               timeout=timeout, stream=True, **kwargs) as response:
                 if response.status_code in (409, 412):
                     raise Conflict(_CHANGED)
                 if (response.status_code == 401 and not signed and method == 'GET'
                         and not renew and callable(self._token)):
                     # A token can expire in flight. Never replay a mutation or a signed URL.
-                    return self._send(method, url, job_result=job_result, renew=True, **kwargs)
+                    return self._send(method, url, job_result=job_result, renew=True,
+                                      limit=limit, timeout=timeout, **kwargs)
                 if response.status_code in (401, 403):
                     raise FusionError('Sign in again or check your Fusion Team permissions.')
                 if response.status_code == 429:
@@ -208,7 +292,7 @@ class FusionTeam:
                 if response.status_code not in (200, 201, 204) and not (
                         response.status_code == 202 and not signed and url.endswith('/downloads')):
                     raise FusionError('Autodesk could not complete the request. Refresh before retrying.')
-                return _read_response(response, MAX_PROJECT_BYTES if signed else 16 * 1024 * 1024)
+                return _read_response(response, MAX_PROJECT_BYTES if signed else limit)
         except requests.RequestException:
             raise FusionError('Connection interrupted. Refresh to check the cloud version before retrying.') from None
 
@@ -223,8 +307,8 @@ class FusionTeam:
         except (ValueError, RecursionError):
             raise FusionError(_INVALID) from None
 
-    def _list(self, path, kinds):
-        result, seen = [], set()
+    def _pages(self, path):
+        seen = set()
         page = path
         while page:
             _check(page not in seen and len(seen) < 1000)
@@ -232,14 +316,25 @@ class FusionTeam:
             payload = self._api(page)
             rows = payload.get('data')
             _check(isinstance(rows, list))
-            # A folder also includes the current version resources. Use their
-            # declared type to distinguish a Fusion design from a file archive.
             included = payload.get('included', [])
             _check(isinstance(included, list))
-            designs = {_string(row.get('id')) for row in included
-                       if _object(row).get('type') == 'versions'
-                       and _object(_object(row.get('attributes', {})).get('extension', {})).get('type')
-                       == 'versions:autodesk.fusion360:Design'}
+            yield rows, included
+            more = _object(payload.get('links', {})).get('next')
+            if not more:
+                break
+            href = more.get('href') if isinstance(more, dict) else more
+            try:
+                target = urlsplit(urljoin(_API + page, _string(href)))
+            except ValueError:
+                raise FusionError(_INVALID) from None
+            _check(target.scheme == 'https' and target.netloc == 'developer.api.autodesk.com'
+                   and unquote(target.path) == unquote(path) and target.query and not target.fragment)
+            page = path + '?' + target.query
+
+    def _list(self, path, kinds):
+        result = []
+        for rows, included in self._pages(path):
+            tips = {_string(row.get('id')): row for row in included if _object(row).get('type') == 'versions'}
             for row in rows:
                 kind = _object(row).get('type')
                 if kind not in kinds:
@@ -248,23 +343,19 @@ class FusionTeam:
                 extension = _object(attrs.get('extension', {})).get('type', '')
                 if kind == 'hubs' and extension not in ('hubs:autodesk.core:Hub', 'hubs:autodesk.a360:PersonalHub'):
                     continue
+                tip = _included_tip(row, tips) if kind == 'items' and tips else {}
+                version = _object(tip.get('attributes', {}))
                 if kind == 'items':
                     if (extension == 'items:autodesk.fusion360:Design'
-                            or designs and _object(row.get('relationships', {})).get('tip')
-                            and _ref(row, 'tip', 'versions') in designs):
+                            or _object(version.get('extension', {})).get('type') == _DESIGN):
                         kind = 'designs'
                     elif extension != 'items:autodesk.core:File':
                         continue
                 name = attrs.get('displayName') or attrs.get('name')
-                result.append(Entry(_string(row.get('id')), _string(name), kind, _web_view(row)))
-            more = _object(payload.get('links', {})).get('next')
-            if not more:
-                break
-            href = more.get('href') if isinstance(more, dict) else more
-            target = urlsplit(urljoin(_API + page, _string(href)))
-            _check(target.scheme == 'https' and target.netloc == 'developer.api.autodesk.com'
-                   and unquote(target.path) == unquote(path) and target.query and not target.fragment)
-            page = path + '?' + target.query
+                number = version.get('versionNumber')
+                result.append(Entry(_string(row.get('id')), _string(name), kind, _web_view(row),
+                                    number if type(number) is int and number > 0 else 0,
+                                    _modified(version), _thumbnail_id(tip)))
         return tuple(sorted(result, key=lambda x: (x.kind, x.name.casefold(), x.id)))
 
     def hubs(self):
@@ -290,21 +381,70 @@ class FusionTeam:
     def contents(self, project, folder):
         return self._list(f'{_data(project)}/folders/{_key(folder)}/contents', ('folders', 'items'))
 
+    def versions(self, project: str, item: str) -> tuple[Revision, ...]:
+        """List the item's versions newest first, without fetching their contents."""
+        revisions = {}
+        for rows, _ in self._pages(f'{_data(project)}/items/{_key(item)}/versions'):
+            for row in rows:
+                revision = _revision(row, item)
+                previous = revisions.setdefault(revision.id, revision)
+                _check(previous.number == revision.number and previous.kind == revision.kind)
+        return tuple(sorted(revisions.values(), key=lambda rev: rev.number, reverse=True))
+
+    def thumbnail(self, thumbnail: str) -> bytes:
+        """Fetch one APS preview by ID. Never follow links or request model translation."""
+        _check(re.fullmatch(_THUMBNAIL_ID, _string(thumbnail)))
+        url = f'{_API}{_THUMBNAIL_PATH}{thumbnail}/thumbnail?width=200&height=200'
+        data = self._send('GET', url, limit=_MAX_THUMBNAIL_BYTES, timeout=(4, 8))
+        try:
+            with Image.open(BytesIO(data), formats=('PNG', 'JPEG')) as image:
+                _check(max(image.size) <= 400 and getattr(image, 'n_frames', 1) == 1)
+                image.load()
+        except (OSError, ValueError, Image.DecompressionBombError):
+            raise FusionError('Invalid Autodesk thumbnail.') from None
+        return data
+
+    def revision_data(self, project: str, revision: Revision, cancel) -> tuple[str, bytes]:
+        """Read a pinned historical revision. Neither branch resolves the current tip."""
+        _check_cancelled(cancel)
+        if revision.kind == 'designs':
+            formats = self._download_formats(project, revision.id)
+            _check_cancelled(cancel)
+            if not formats:
+                raise FusionError('This design has no available Fusion archive format.')
+            fmt = 'f3z' if 'f3z' in formats else 'f3d'
+            actual, data = self.archive(project, revision.id, fmt, cancel, with_format=True)
+            suffix = '.' + actual
+        else:
+            _check(revision.kind == 'items')
+            path = f'{_data(project)}/versions/{_key(revision.id)}'
+            row = _object(self._api(path).get('data'))
+            selected = _revision(row, revision.item)
+            _check(selected.id == revision.id and selected.number == revision.number
+                   and selected.kind == revision.kind and selected.name == revision.name)
+            suffix = Path(selected.name).suffix.lower()
+            _check(re.fullmatch(r'\.[a-z0-9_-]+', suffix))
+            _check_cancelled(cancel)
+            data = self._read_object(_ref(row, 'storage', 'objects'), cancel)
+        _check_cancelled(cancel)
+        return suffix, data
+
     def tip(self, project, item):
         data = _object(self._api(f'{_data(project)}/items/{_key(item)}/tip').get('data'))
         _check(data.get('type') == 'versions' and _ref(data, 'item', 'items') == item)
         attrs = _object(data.get('attributes'))
         number = attrs.get('versionNumber')
         _check(type(number) is int and number > 0
-               and _object(attrs.get('extension')).get('type') == 'versions:autodesk.core:File')
+               and _object(attrs.get('extension')).get('type') == _FILE)
         return Version(item, _string(data.get('id')), number, _string(attrs.get('name')),
                        _ref(data, 'storage', 'objects'), _label(attrs.get('lastModifiedTime')))
 
     def download(self, version):
         return self._read_object(version.storage)
 
-    def _read_object(self, storage):
+    def _read_object(self, storage, cancel=None):
         ticket = self._api(_oss(storage) + '/signeds3download')
+        _check_cancelled(cancel)
         if ticket.get('status') != 'complete':
             raise FusionError('The file is still being prepared. Try again shortly.')
         size = ticket.get('size')
@@ -319,14 +459,17 @@ class FusionTeam:
         base = _data(project)
         tip = _object(self._api(f'{base}/items/{_key(item)}/tip').get('data'))
         _check(tip.get('type') == 'versions' and _ref(tip, 'item', 'items') == item)
-        _check(_object(_object(tip.get('attributes')).get('extension')).get('type')
-               == 'versions:autodesk.fusion360:Design')
+        _check(_object(_object(tip.get('attributes')).get('extension')).get('type') == _DESIGN)
         version = _string(tip.get('id'))
+        return version, self._download_formats(project, version)
+
+    def _download_formats(self, project, version):
+        base = _data(project)
         info = _object(self._api(f'{base}/versions/{_key(version)}/downloadFormats').get('data'))
         _check(info.get('type') == 'downloadFormats')
         formats = _object(info.get('attributes')).get('formats')
         _check(isinstance(formats, list))
-        return version, tuple(fmt for fmt in ('f3d', 'f3z') if any(
+        return tuple(fmt for fmt in ('f3d', 'f3z') if any(
             _object(row).get('fileType') == fmt for row in formats))
 
     def archive(self, project, version, fmt, cancel, *, with_format=False):
@@ -369,7 +512,7 @@ class FusionTeam:
         if href and _trusted(href) and urlsplit(href).query:
             data = self._send('GET', href, signed=True)
         else:
-            data = self._read_object(storage)
+            data = self._read_object(storage, cancel)
         if with_format:
             from UI.model.f3z_import import container_format
             try:
@@ -415,7 +558,7 @@ class FusionTeam:
         if before_commit is not None:
             before_commit()
         version = {'type': 'versions', 'attributes': {'name': name, 'extension': {
-            'type': 'versions:autodesk.core:File', 'version': '1.0'}},
+            'type': _FILE, 'version': '1.0'}},
             'relationships': {'storage': _resource('objects', storage)}}
         body = {'jsonapi': {'version': '1.0'}}
         if previous is None:

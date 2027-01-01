@@ -36,11 +36,17 @@ class ProjectDataPanelTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.directory = Path(directory.name).resolve()
+        history = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch('UI.model.local_versions._root', return_value=Path(history).resolve()))
         self.owner = self.build_owner()
 
     def build_owner(self):
         owner = LayoutManager.__new__(LayoutManager)
         owner.window = QtWidgets.QMainWindow()
+        # These tests create full workspaces. Release each widget tree (including
+        # the viewport event filters) before the next test creates another one.
+        self.addCleanup(QtCore.QCoreApplication.sendPostedEvents, owner.window, QtCore.QEvent.DeferredDelete)
+        self.addCleanup(owner.window.deleteLater)
         self.addCleanup(owner.window.close)
         owner.central_widget = QtWidgets.QWidget()
         owner.window.setCentralWidget(owner.central_widget)

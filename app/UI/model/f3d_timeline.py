@@ -1,5 +1,6 @@
-"""Verify linked operations in FluentCAD's single-component desktop F3D exports."""
+"""Read and verify linked operations in supported single-component F3D streams."""
 
+from dataclasses import dataclass
 from pathlib import Path
 import struct
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
@@ -44,6 +45,23 @@ _SUPPORT = {
     13: '6CCF41D5-40BE-48ED-A834-18F3EAED6C57',
 }
 _NULL_GUID = struct.pack('<I', 36) + '00000000-0000-0000-0000-000000000000'.encode('utf-16le')
+
+
+@dataclass(frozen=True)
+class SourceStep:
+    name: str
+    kind: str
+
+
+def display_steps(rows):
+    """Keep the original order and numbering or withhold the entire list."""
+    steps = []
+    for name, kind in rows:
+        if (len(steps) >= 512 or not isinstance(name, str) or not 0 < len(name) <= 256
+                or not name.isprintable() or not name.strip()):
+            return ()
+        steps.append(SourceStep(name, kind))
+    return tuple(steps)
 
 
 def _require(condition, reason):
@@ -257,6 +275,22 @@ def _feature_name(records, obj, kind, children):
         plane.take(2)
         name = plane.text(wide=True)
     return name or label
+
+
+def source_steps(streams):
+    """Best-effort display metadata from the ZIP-validated Design streams only."""
+    if not streams or len(streams[0]) > 4 * 1024 * 1024:
+        return ()
+    try:
+        records, roots = _records(*streams)
+        steps = _timeline(records, roots)
+        if len(steps) > 512:
+            return ()
+        return display_steps((_feature_name(records, *step), step[1]) for step in steps)
+    except (ValueError, KeyError, IndexError, struct.error):
+        # A different serializer or an inconsistent link must not prevent
+        # recovery of the independently decoded solid.
+        return ()
 
 
 def verify_timeline(path: str | Path, expected: list[str]) -> list[str]:

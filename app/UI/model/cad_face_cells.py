@@ -2,6 +2,7 @@
 from collections import OrderedDict
 
 import numpy as np
+import pyvista as pv
 from vtkmodules.util.numpy_support import vtk_to_numpy
 
 
@@ -79,21 +80,46 @@ class CADFaceCache:
         _address, index = self._index(mesh)
         return index is not None and len(index.ranges) == 1
 
-    def extract(self, mesh, faces):
+    @staticmethod
+    def _highlight_triangles(mesh, cells):
+        """Gather just the visible triangles for a flat, unlit overlay.
+
+        vtkExtractCells creates a point map for the entire input, even when
+        hovering over one small face. Compact only the referenced vertices.
+        Large subsets and non-triangular meshes use the usual VTK filters.
+        """
+        if not isinstance(mesh, pv.PolyData) or not 0 < len(cells) <= 50_000:
+            return None
+        if mesh.GetNumberOfPolys() != mesh.GetNumberOfCells():
+            return None
+        polys = mesh.GetPolys()
+        offsets = vtk_to_numpy(polys.GetOffsetsArray())
+        starts = offsets[cells]
+        if not np.all(offsets[cells + 1] - starts == 3):
+            return None
+        connectivity = vtk_to_numpy(polys.GetConnectivityArray())
+        triangles = connectivity[starts[:, None] + np.arange(3)]
+        vertices, inverse = np.unique(triangles.ravel(), return_inverse=True)
+        points = vtk_to_numpy(mesh.GetPoints().GetData())[vertices]
+        return pv.PolyData(points, faces=pv.CellArray.from_regular_cells(inverse.reshape(-1, 3), deep=True))
+
+    def extract(self, mesh, faces, *, geometry_only=False):
         address, index = self._index(mesh)
         faces = tuple(sorted(set(faces)))
         if index is None:
             return mesh.extract_cells([]).extract_surface(algorithm='dataset_surface')
         # The subset also carries display attributes, unlike the index. Color
         # and opacity changes invalidate it without rebuilding face offsets.
-        key = address, mesh.GetMTime(), faces
+        key = address, mesh.GetMTime(), faces, geometry_only
         if key in self._subsets:
             self._subsets.move_to_end(key)
             return self._subsets[key][0]
         cells = index.member_cells(faces)
-        part = mesh.extract_cells(cells).extract_surface(algorithm='dataset_surface')
+        part = self._highlight_triangles(mesh, cells) if geometry_only else None
+        if part is None:
+            part = mesh.extract_cells(cells).extract_surface(algorithm='dataset_surface')
         size = part.GetActualMemorySize()
-        if len(part.cell_data) and size <= self._budget_kib:
+        if (len(part.cell_data) or geometry_only) and size <= self._budget_kib:
             self._subsets[key] = part, size
             self._used_kib += size
             while len(self._subsets) > self._limit or self._used_kib > self._budget_kib:

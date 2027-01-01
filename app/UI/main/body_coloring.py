@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 
 import numpy as np
+from OCP.TopTools import TopTools_IndexedMapOfShape
 
 from UI.model.body_appearance import DEFAULT_BODY_COLOR, DEFAULT_BODY_OPACITY
 
@@ -18,19 +19,26 @@ class BodyTopology:
 
     @classmethod
     def from_part(cls, part, bodies):
-        by_face = {}
-        for index, body in enumerate(bodies):
-            for face in body.faces():
-                by_face.setdefault(face, []).append(index)
-        faces = list(part.faces())
+        # Match the converter's native order. IsSame (TShape + placement)
+        # also matches build123d face equality, including reversed uses.
+        faces = part.entities('Face')
+        lookup = TopTools_IndexedMapOfShape()
+        for face in faces:
+            lookup.Add(face)
         owners = np.full(len(faces), -1, dtype=np.intp)
         shared = {}
-        for face_id, face in enumerate(faces):
-            indices = by_face.get(face, [])
-            if len(indices) == 1:
-                owners[face_id] = indices[0]
-            elif indices:
-                shared[face_id] = tuple(indices)
+        for index, body in enumerate(bodies):
+            for face in body.entities('Face'):
+                face_id = lookup.FindIndex(face) - 1
+                if face_id < 0:
+                    continue
+                if face_id in shared:
+                    shared[face_id] += (index,)
+                elif owners[face_id] >= 0:
+                    shared[face_id] = (int(owners[face_id]), index)
+                    owners[face_id] = -1
+                else:
+                    owners[face_id] = index
         return cls(owners, shared)
 
     def shown_faces(self, number_of_bodies, hidden):
@@ -54,8 +62,7 @@ def _rgb(value):
 
 
 def _rgba_cells(mesh, owners, styles, face_colors):
-    face_ids = np.asarray(mesh.cell_data['face_id'])
-    visible_faces = (face_ids >= 0) & (face_ids < len(owners))
+    face_ids = np.asarray(mesh.cell_data['face_id'], dtype=np.intp)
     translucent = any('opacity' in style for style in styles.values())
     default = (*_rgb(DEFAULT_BODY_COLOR), 255) if translucent else _rgb(DEFAULT_BODY_COLOR)
     table = np.full((2 + max(styles, default=-1), len(default)), default, dtype=np.uint8)
@@ -65,20 +72,18 @@ def _rgba_cells(mesh, owners, styles, face_colors):
         table[index + 1] = (*rgb, alpha) if translucent else rgb
     mapped = owners + 1
     mapped[mapped >= len(table)] = 0
-    values = np.full((len(face_ids), len(default)), default, dtype=np.uint8)
-    values[visible_faces] = table[mapped[face_ids[visible_faces]]]
+    # Apply overrides to the small face palette before expanding it to
+    # millions of triangles. A face inherits the opacity of its body.
+    palette = table[mapped]
     if face_colors:
-        # Index by canonical viewport face ID, not triangle order. Preserve
-        # the body's inherited alpha for every edited face.
-        overrides = np.empty((len(owners), 3), dtype=np.uint8)
-        mask = np.zeros(len(owners), dtype=bool)
         for index, color in face_colors.items():
             if 0 <= index < len(owners):
-                overrides[index] = _rgb(color)
-                mask[index] = True
-        painted = np.zeros(len(face_ids), dtype=bool)
-        painted[visible_faces] = mask[face_ids[visible_faces]]
-        values[painted, :3] = overrides[face_ids[painted]]
+                palette[index, :3] = _rgb(color)
+    if not len(palette):
+        return np.full((len(face_ids), len(default)), default, dtype=np.uint8)
+    values = np.take(palette, face_ids, axis=0, mode='clip')
+    if face_ids.size and (face_ids.min() < 0 or face_ids.max() >= len(palette)):
+        values[(face_ids < 0) | (face_ids >= len(palette))] = default
     return values
 
 
@@ -99,7 +104,10 @@ def configure_body_coloring(actor, owners, colors, *, enabled=True, opacities=No
         styles[index]['color'] = color
     for index, opacity in opacities.items():
         styles[index]['opacity'] = opacity
-    mesh.cell_data.set_array(_rgba_cells(mesh, owners, styles, face_colors), COLOR_ARRAY, deep_copy=True)
+    values = _rgba_cells(mesh, owners, styles, face_colors)
+    # Restoring a cached display must not invalidate its buffers or MTime.
+    if COLOR_ARRAY not in mesh.cell_data or not np.array_equal(mesh.cell_data[COLOR_ARRAY], values):
+        mesh.cell_data.set_array(values, COLOR_ARRAY, deep_copy=True)
     set_body_coloring_enabled(actor, enabled)
 
 

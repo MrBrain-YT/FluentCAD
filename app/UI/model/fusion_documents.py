@@ -8,9 +8,12 @@ from dataclasses import dataclass, replace
 from io import BytesIO
 from pathlib import Path
 import re
+import struct
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile
+import zlib
 
+from UI.model.f3d_timeline import SourceStep, source_steps
 from UI.model.fusion_sync import _validate_content, digest
 from UI.model.fusion_team import Conflict, FusionError, Version
 from UI.model.portable_project import MAX_PROJECT_BYTES, _read_package
@@ -46,10 +49,17 @@ class CloudFile:
 
 
 @dataclass(frozen=True)
+class SourceTimeline:
+    component: str
+    steps: tuple[SourceStep, ...]
+
+
+@dataclass(frozen=True)
 class Opened:
     link: CloudFile
     snapshot: tuple
     geometry_only: bool = False
+    source_history: tuple[SourceTimeline, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -70,7 +80,7 @@ def supported(entry):
     return suffix in SUPPORTED
 
 
-def _snapshot(source):
+def fcad_snapshot(source):
     return load_snapshot(source, include_planes=True, include_timeline=True, include_feature_graph=True,
                          include_graph_history=True, include_visibility=True, include_units=True,
                          include_sketch_draft=True, include_view=True, include_meshes=True, include_canvas_image=True)
@@ -88,12 +98,18 @@ def _cancelled(cancel):
         raise FusionError('Opening cancelled.')
 
 
-def _read_graph(data):
+def _read_graph(data, on_timeline):
     from UI.model.f3d_import import read_graph
-    return read_graph(data)
+    return read_graph(data, on_timeline=on_timeline)
 
 
-def _geometry(data, suffix):
+def _graph_snapshot(graph):
+    history = {'undo': [], 'redo': []}
+    timeline = {'entries': [], 'cursor': 0}
+    return graph.latest_solid, [], [], [], timeline, graph, history, None, 'mm', None, {}, (), None
+
+
+def _geometry(data, suffix, step_loader=None):
     from UI.model import fusion_geometry
     with TemporaryDirectory(prefix='fluentcad-open-') as directory:
         root = Path(directory)
@@ -103,19 +119,25 @@ def _geometry(data, suffix):
             source = _convert(data, root, 'step')
         else:
             source.write_bytes(data)
+        if source.suffix.lower() in ('.step', '.stp'):
+            # The isolated reader verifies the stream and the decoded frozen
+            # feature. No project file is being published on double-click.
+            return _graph_snapshot((step_loader or fusion_geometry._solid)(source))
         fusion_geometry.convert(source, target)
-        return _snapshot(target)
+        return fcad_snapshot(target)
 
 
-def _archive(data, suffix, cancel):
+def _archive(data, suffix, cancel, step_loader=None):
     _cancelled(cancel)
     recovered_geometry = False
     if suffix == '.f3z':
         from UI.model import f3z_import
+        histories = []
 
         def read_part(raw):
             nonlocal recovered_geometry
-            snapshot, frozen = _archive(raw, '.f3d', cancel)
+            snapshot, frozen, history = _archive(raw, '.f3d', cancel)
+            histories.append(history)
             recovered_geometry |= frozen
             return snapshot[5]
 
@@ -127,31 +149,48 @@ def _archive(data, suffix, cancel):
                 parts = tuple(f3z_import.parts(data))
             except ValueError:
                 raise FusionError('Invalid or oversized Fusion archive.') from None
-            return parts, None
+            return parts, None, ()
+        # assemble() creates one component per read_part, in that order.
+        # Repeated placements share a design. Never invent an assembly-wide
+        # sequence by concatenating its independent timelines.
+        components = graph.steps_of_kind('component_create')
+        if not components and len(histories) == 1:
+            history = histories[0]
+        elif len(components) == len(histories):
+            history = tuple(replace(t, component=c.name) for c, group in zip(components, histories) for t in group)
+        else:
+            history = ()
     else:
+        steps = []
         try:
-            graph = _read_graph(data)
+            graph = _read_graph(data, steps.extend)
         except ValueError:
             # Check the container independently. Never relax the native reader's
             # ZIP limits when attempting a solid-only recovery.
             _cancelled(cancel)
             try:
                 from UI.model.f3d_import import _archive as validate_container
-                validate_container(data)
-            except (ValueError, BadZipFile, OSError, RuntimeError):
+                streams = validate_container(data)
+            except (ValueError, BadZipFile, OSError, RuntimeError, EOFError, struct.error, zlib.error):
                 raise FusionError('Invalid or oversized Fusion archive.') from None
+            # CADIR may have failed before projecting the feature timeline.
+            # Only linked binary records may then provide display metadata.
+            if not steps:
+                steps.extend(source_steps(streams))
+            del streams
+            _cancelled(cancel)
             try:
-                return _geometry(data, suffix), True
+                snapshot = _geometry(data, suffix, step_loader)
             except (ValueError, RuntimeError, OSError):
                 raise FusionError('Could not reconstruct this Fusion model.') from None
+            return snapshot, True, (SourceTimeline('', tuple(steps)),) if steps else ()
+        history = (SourceTimeline('', tuple(steps)),) if steps else ()
     if graph.blocked or graph.link_issues or not graph.features:
         raise FusionError('Could not reconstruct this Fusion model.')
-    history = {'undo': [], 'redo': []}
-    timeline = {'entries': [], 'cursor': 0}
-    return (graph.latest_solid, [], [], [], timeline, graph, history, None, 'mm', None, {}, (), None), recovered_geometry
+    return _graph_snapshot(graph), recovered_geometry, history
 
 
-def open_entry(team, project, folder, entry, account, cancel):
+def open_entry(team, project, folder, entry, account, cancel, *, step_loader=None):
     """Worker operation. Validate the revision before handing state to the UI."""
     if not supported(entry):
         raise FusionError('This file type cannot be opened in FluentCAD.')
@@ -172,25 +211,8 @@ def open_entry(team, project, folder, entry, account, cancel):
             raise Conflict('The cloud version changed. Review the file again.')
         _cancelled(cancel)
         data = team.download(version)
-    _cancelled(cancel)
-    if not isinstance(data, bytes) or not 0 < len(data) <= MAX_PROJECT_BYTES:
-        raise FusionError('Check the file, its size and local permissions.')
-    geometry_only = False
-    if suffix == '.fcad':
-        snapshot = _snapshot(BytesIO(data))
-    elif suffix == '.fcadpack':
-        with _read_package(BytesIO(data)) as (archive, root, pins):
-            if pins:
-                raise FusionError('Download this linked package and import it with its sources.')
-            model = archive.read('project/' + root.name)
-            if digest(model) != root.digest:
-                raise FusionError('Invalid package digest.')
-            snapshot = _snapshot(BytesIO(model))
-    elif suffix in ('.f3d', '.f3z'):
-        snapshot, geometry_only = _archive(data, suffix, cancel)
-    else:
-        snapshot = _geometry(data, suffix)
-    _cancelled(cancel)
+    snapshot, geometry_only, history = decode_snapshot(data, suffix, cancel, step_loader=step_loader,
+                                                       include_source_history=True)
     if version is not None and team.tip(project, entry.id) != version:
         raise Conflict('The cloud version changed. Review the file again.')
     if suffix == '.fcad':
@@ -199,15 +221,42 @@ def open_entry(team, project, folder, entry, account, cancel):
         link = CloudFile(project, folder, entry.id, _import_name(entry.name, entry.kind), None, account)
     if geometry_only is None:
         return AssemblyParts(link, snapshot)
-    return Opened(link, snapshot, geometry_only)
+    return Opened(link, snapshot, geometry_only, history)
+
+
+def decode_snapshot(data, suffix, cancel, *, step_loader=None, include_source_history=False):
+    """Optionally return the source timelines separately from the editable snapshot."""
+    _cancelled(cancel)
+    if not isinstance(data, bytes) or not 0 < len(data) <= MAX_PROJECT_BYTES:
+        raise FusionError('Check the file, its size and local permissions.')
+    geometry_only = False
+    history = ()
+    if suffix == '.fcad':
+        snapshot = fcad_snapshot(BytesIO(data))
+    elif suffix == '.fcadpack':
+        with _read_package(BytesIO(data)) as (archive, root, pins):
+            if pins:
+                raise FusionError('Download this linked package and import it with its sources.')
+            model = archive.read('project/' + root.name)
+            if digest(model) != root.digest:
+                raise FusionError('Invalid package digest.')
+            snapshot = fcad_snapshot(BytesIO(model))
+    elif suffix in ('.f3d', '.f3z'):
+        snapshot, geometry_only, history = _archive(data, suffix, cancel, step_loader)
+    else:
+        snapshot = _geometry(data, suffix, step_loader)
+    _cancelled(cancel)
+    if include_source_history:
+        return snapshot, geometry_only, history
+    return snapshot, geometry_only
 
 
 def open_member(assembly, index, cancel):
     member, data = assembly.entries[index]
-    snapshot, geometry_only = _archive(data, '.f3d', cancel)
+    snapshot, geometry_only, history = _archive(data, '.f3d', cancel)
     _cancelled(cancel)
     name = _import_name(Path(member).name, 'items')
-    return Opened(replace(assembly.link, name=name, member=member), snapshot, geometry_only)
+    return Opened(replace(assembly.link, name=name, member=member), snapshot, geometry_only, history)
 
 
 def publish_snapshot(team, link, data):

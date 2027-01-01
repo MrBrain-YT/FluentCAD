@@ -38,6 +38,7 @@ class TangentFaceGraph:
         self.faces = tuple(shape.faces())
         self.bodies = tuple(shape.solids())
         self._owners = {}
+        self._shared = set()
         self._adjacency = {}
         self._tested = {}
         mapper = TopTools_IndexedMapOfShape()
@@ -50,9 +51,13 @@ class TangentFaceGraph:
                 if index is not None:
                     # A shared face in inconsistent/nonmanifold input must not
                     # create a bridge between body islands.
-                    self._owners.setdefault(index, body_id)
+                    if self._owners.setdefault(index, body_id) != body_id:
+                        self._shared.add(index)
                     body_faces.append(index)
             self._body_faces.append(tuple(body_faces))
+
+    def unique_owner(self, face_index):
+        return None if face_index in self._shared else self._owners.get(face_index)
 
     def _edges_of_body(self, body_id):
         adjacency = self._adjacency.get(body_id)

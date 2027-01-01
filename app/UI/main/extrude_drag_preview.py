@@ -12,18 +12,23 @@ class ExtrudeDragPreview:
 
     def __init__(self, plotter, profiles, normal, origin, operation):
         self.plotter = plotter
+        # Keep the sources alive while the dialog caches their identity.
+        self.profiles = tuple(profiles)
         self.normal = np.asarray(normal, dtype=float)
         self.origin = np.asarray(origin, dtype=float)
         self.axis_scale = np.outer(self.normal, self.normal)
         # One unit-depth prism. Changing the two caps only transforms this
         # small actor; no model booleans, tessellation or VTK mesh uploads.
-        local_profiles = tuple(face.translate(tuple(-self.origin)) for face in profiles)
+        local_profiles = tuple(face.translate(tuple(-self.origin)) for face in self.profiles)
         prism = build_extrusion(local_profiles, normal, 1.)
         mesh = b123d_to_pro_mesh(prism, .02, .15)
         self.transform = vtkTransform()
         self.actor = plotter.add_mesh(mesh, name=self.name, color=self.colors.get(operation, '#5aade0'),
                                       opacity=.48, pickable=False, reset_camera=False, render=False)
         self.actor.SetUserTransform(self.transform)
+
+    def reopen(self):
+        self.plotter.add_actor(self.actor, name=self.name, pickable=False, reset_camera=False, render=False)
 
     def update(self, first, last):
         depth = last - first

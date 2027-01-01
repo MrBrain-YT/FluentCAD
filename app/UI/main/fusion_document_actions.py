@@ -7,6 +7,7 @@ from PySide6 import QtCore, QtWidgets as W
 
 from UI.main.button_labels import PanelButton
 from UI.main.document_tabs import Document
+from UI.main.fusion_source_history import attach_source_history, recovery_notice
 from UI.main.fusion_team_strings import translator
 from UI.model import fusion_documents
 from UI.model.portable_project import MAX_PROJECT_BYTES
@@ -59,6 +60,28 @@ def _choose_member(page, assembly, opened):
     files.setFocus()
 
 
+class CloudStepLoader:
+    """Keep the prepared viewport together with this particular open request."""
+    def __init__(self, cancel):
+        self.cancel = cancel
+        self.display = None
+
+    def __call__(self, source):
+        from UI.main.geometry_jobs import LARGE_STEP, process
+        from UI.model.fusion_geometry import _solid
+        if source.stat().st_size < LARGE_STEP:
+            return _solid(source)
+        result = process.evaluate(dict(kind='stream', path=str(source)), cancel=self.cancel)
+        if result is None:
+            raise fusion_documents.FusionError('Opening cancelled.')
+        self.display = result.display
+        return result.graph
+
+    def prepare(self, state):
+        if self.display is not None and self.display.part is state.get('current'):
+            state['prepared_display'] = self.display
+
+
 def open_cloud(page, entry):
     owner = page.panel.owner
     docs = owner.documents
@@ -77,6 +100,10 @@ def open_cloud(page, entry):
             return
     active = docs.current
     cancel = page.cancel = Event()
+    load_step = CloudStepLoader(cancel)
+    if entry.kind == 'designs' or Path(entry.name).suffix.lower() in ('.step', '.stp', '.f3d'):
+        from UI.main.geometry_jobs import process
+        process.prewarm()
 
     def opened(result):
         if (not page.isVisible() or owner.documents is not docs or docs.current is not active
@@ -92,6 +119,7 @@ def open_cloud(page, entry):
         link = result.link.available_name(names)
         try:
             state = owner.document_state_from_snapshot(result.snapshot)
+            load_step.prepare(state)
             doc = Document(title=Path(link.name).stem, state=state, default_title=False,
                            fusion=link, dirty=state.get('draft') is not None)
             if not docs.add(doc):
@@ -99,6 +127,7 @@ def open_cloud(page, entry):
         except (ValueError, RuntimeError, OSError):
             _report(page, tr('Could not open this file in FluentCAD.'))
             return
+        attach_source_history(owner, doc, result.source_history)
         if doc.dirty:
             doc.baseline = None
             docs.refresh()
@@ -107,13 +136,18 @@ def open_cloud(page, entry):
         else:
             message = tr('Ctrl+S creates {name} in this Fusion Team folder.').format(name=link.name)
         if result.geometry_only:
-            warning = ('Some components were imported without their original history.'
-                       if state['graph'].steps_of_kind('component_create') else
-                       'Only the geometry was recovered. The original history is unavailable.')
-            message = tr(warning) + ' ' + message
+            assembly = bool(state['graph'].steps_of_kind('component_create'))
+            if assembly:
+                warning = tr('Some components were imported without their original history.')
+            elif result.source_history:
+                warning = recovery_notice(owner)
+            else:
+                warning = tr('Only the geometry was recovered. The original history is unavailable.')
+            message = warning + ' ' + message
         _report(page, message)
 
-    page.start(lambda: fusion_documents.open_entry(team, project, folder, entry, account, cancel),
+    page.start(lambda: fusion_documents.open_entry(team, project, folder, entry, account, cancel,
+                                                   step_loader=load_step),
                opened, note=tr('Opening cloud project…'), failed=lambda error: _report(page, error), opening=True)
 
 
@@ -173,9 +207,15 @@ def save_cloud(docs, document):
         if document.dirty:
             note += ' ' + tr('Newer edits are still unsaved.')
         _report(page, note)
-        if (not link.version and page.team is team and page.project and page.project.id == link.project
+        if (page.team is team and page.project and page.project.id == link.project
                 and page.stack and page.stack[-1][0] == link.folder):
-            page.browse(page.stack, note, updated.version.item)
+            if link.version:
+                page.update_card(updated.version.item, updated.version)
+                history = getattr(panel, 'history', None)
+                if history and history.cloud is page and history.source.id == updated.version.item:
+                    history.saved(updated.version.number)
+            else:
+                page.browse(page.stack, note, updated.version.item)
 
     note = tr('Saving to Fusion Team…')
     owner.report_status(note)

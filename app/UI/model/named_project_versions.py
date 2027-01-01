@@ -213,6 +213,7 @@ def load_named_version(project, version, expected):
 
 def promote_named_version(project, version, expected, backup_name, *, unchanged=lambda: True):
     """Replace one reviewed local file only after preserving its exact prior bytes."""
+    from UI.model.local_versions import replace_with_history
     project = Path(project)
     if not unchanged():
         raise ValueError('The project or version changed; reopen Named Versions.')
@@ -230,12 +231,15 @@ def promote_named_version(project, version, expected, backup_name, *, unchanged=
         with _reviewed_file(staged) as stream:
             staged_stamp = _identity(os.fstat(stream.fileno()))
         backup = save_named_version(project, backup_name, expected, unchanged=unchanged)
-        # Re-check after creating the recovery copy and immediately before the only replacement.
-        if (not unchanged() or _identity(parent.stat())[:2] != parent_id
-                or parent.resolve(strict=True) != parent or project_revision(project) != expected
-                or project_revision(version.path) != version.stamp or project_revision(staged) != staged_stamp):
-            raise ValueError('The project or version changed; reopen Named Versions.')
-        os.replace(staged, project)
+
+        def recheck():
+            if (not unchanged() or _identity(parent.stat())[:2] != parent_id
+                    or parent.resolve(strict=True) != parent or project_revision(project) != expected
+                    or project_revision(version.path) != version.stamp or project_revision(staged) != staged_stamp):
+                raise ValueError('The project or version changed; reopen Named Versions.')
+
+        recheck()
+        replace_with_history(project, expected, staged, staged_stamp, recheck)
         return data, backup
     finally:
         if staged is not None:
