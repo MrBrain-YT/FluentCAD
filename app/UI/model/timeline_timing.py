@@ -1,6 +1,8 @@
 """Non-persistent diagnostics for a cold rebuild of a parametric timeline."""
 
+import csv
 from dataclasses import dataclass
+import io
 from time import perf_counter_ns
 
 
@@ -49,3 +51,37 @@ def profile_timeline(graph):
     except RebuildError as exc:
         error = str(exc)
     return TimelineTiming(tuple(entries), max(0, perf_counter_ns() - started), error)
+
+
+def filter_steps(steps, kind='', status=''):
+    """Keep timeline order; an empty criterion matches every step."""
+    return tuple(step for step in steps
+                 if (not kind or step.kind == kind) and (not status or step.status == status))
+
+
+def slowest_steps(steps, limit=3):
+    """The most expensive measured operations, slowest first; ties keep timeline order."""
+    measured = [step for step in steps if step.elapsed_ns > 0]
+    return tuple(sorted(measured, key=lambda step: step.elapsed_ns, reverse=True)[:max(0, limit)])
+
+
+def _csv_text(value):
+    # Quoting alone does not prevent spreadsheet formula interpretation.
+    text = str(value)
+    return "'" + text if text.lstrip().startswith(('=', '+', '-', '@')) else text
+
+
+def timing_report_csv(report, steps=None):
+    """Comma-separated report with the copy-report columns, in timeline order."""
+    document = io.StringIO(newline='')
+    writer = csv.writer(document, lineterminator='\n')
+    writer.writerow(['Timeline Compute Time', f'Cold rebuild: {report.milliseconds:.3f} ms'])
+    writer.writerow(['Step', 'Feature', 'Type', 'State', 'ms'])
+    selected = set(steps) if steps is not None else None
+    for index, item in enumerate(report.steps, 1):
+        if selected is not None and item not in selected:
+            continue
+        writer.writerow([index, _csv_text(item.name), item.kind, item.status, f'{item.milliseconds:.3f}'])
+    if report.failure:
+        writer.writerow([_csv_text(report.failure)])
+    return document.getvalue()

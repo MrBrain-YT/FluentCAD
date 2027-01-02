@@ -3499,7 +3499,7 @@ class LayoutManager:
         finally:
             QtWidgets.QApplication.restoreOverrideCursor()
         language = getattr(getattr(self, 'shell_language', None), 'text', None)
-        dialog = TimelineTimingDialog(report, self.window, translate=language)
+        dialog = TimelineTimingDialog(report, self.window, translate=language, owner=self)
         dialog.feature_requested.connect(self.reveal_timeline_feature)
         dialog.exec()
         return True
